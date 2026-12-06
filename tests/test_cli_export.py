@@ -24,7 +24,9 @@ from hostaway_mocks import (
     ok,
     photo,
     plain,
+    readback,
     sent_body,
+    toon,
     villa,
 )
 
@@ -54,7 +56,7 @@ def test_export_previews_and_sends_nothing_by_default(respx_mock: respx.MockRout
     result = runner.invoke(app, ["export", "1001"], env=cli_env())
 
     assert result.exit_code == 0, result.output
-    assert "DRY RUN" in plain(result.stdout)
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not export.called
 
 
@@ -81,7 +83,7 @@ def test_an_export_hostaway_refused_fails_the_command(respx_mock: respx.MockRout
     result = runner.invoke(app, ["export", "1001", "--apply"], env=cli_env())
 
     assert result.exit_code == 1, result.output
-    assert "FAILED" in plain(result.output)
+    assert toon(result.stdout)["code"] == "export_failed"
 
 
 # --- --export on a write ----------------------------------------------------
@@ -105,7 +107,7 @@ def test_a_write_with_export_exports_once_the_write_is_read_back(
     assert result.exit_code == 0, result.output
     assert len(export.calls) == 1
     out = plain(result.stdout)
-    assert out.index("Verified.") < out.index("Export to airbnb triggered")
+    assert out.index("outcome: applied") < out.index("export: triggered to airbnb")
 
 
 def test_a_dry_run_never_exports(respx_mock: respx.MockRouter) -> None:
@@ -120,7 +122,7 @@ def test_a_dry_run_never_exports(respx_mock: respx.MockRouter) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert "DRY RUN" in plain(result.stdout)
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not put.called
     assert not export.called
 
@@ -159,10 +161,11 @@ def test_an_export_that_failed_after_a_write_still_reports_the_write_as_applied(
     )
 
     assert put.called
-    assert "name: stored" in plain(result.stdout)
-    assert "Verified." in plain(result.stdout)
-    assert "Export to airbnb FAILED" in plain(result.output)
-    assert "the write applied" in plain(result.output)
+    assert readback(result.stdout)["name"] == "stored"
+    assert toon(result.stdout)["outcome"] == "applied"
+    assert toon(result.stdout)["code"] == "export_failed"
+    assert "The write applied and was verified" in toon(result.stdout)["error"]
+    assert "export to airbnb failed" in toon(result.stdout)["error"]
     # Its own exit code: nothing was rolled back, and nothing needs re-writing.
     assert result.exit_code == 4, result.output
 
@@ -184,7 +187,8 @@ def test_a_write_hostaway_did_not_store_is_never_exported(respx_mock: respx.Mock
     )
 
     assert result.exit_code == 1, result.output
-    assert "Dropped by Hostaway: name." in plain(result.stdout)
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "did not store name." in toon(result.stdout)["error"]
     assert not export.called
 
 
@@ -211,7 +215,7 @@ def test_an_amenity_write_with_export_exports_the_merged_set(
 
     assert result.exit_code == 0, result.output
     assert len(export.calls) == 1
-    assert "Export to airbnb triggered" in plain(result.stdout)
+    assert toon(result.stdout)["export"].startswith("triggered to airbnb")
 
 
 def test_a_caption_write_with_export_exports_the_new_captions(
@@ -238,7 +242,7 @@ def test_a_caption_write_with_export_exports_the_new_captions(
 
     assert result.exit_code == 0, result.output
     assert len(export.calls) == 1
-    assert "Export to airbnb triggered" in plain(result.stdout)
+    assert toon(result.stdout)["export"].startswith("triggered to airbnb")
 
 
 def test_a_dry_run_with_export_says_the_run_is_channel_facing(
@@ -257,7 +261,7 @@ def test_a_dry_run_with_export_says_the_run_is_channel_facing(
     out = plain(result.stdout)
     assert "Channel-facing" in out
     assert "airbnb" in out
-    assert out.index("Channel-facing") < out.index("DRY RUN")
+    assert out.index("Channel-facing") < out.index("dry run - nothing sent")
     assert not export.called
 
 
@@ -282,7 +286,7 @@ def test_a_write_with_export_says_it_is_channel_facing_before_the_export_leaves(
     out = plain(result.stdout)
     # "Verified." is printed after the read-back and before the export request is
     # built, so the notice standing ahead of it stood ahead of the export.
-    assert out.index("Channel-facing") < out.index("Verified.")
+    assert out.index("Channel-facing") < out.index("outcome: applied")
 
 
 def test_a_write_without_export_says_nothing_about_a_channel(

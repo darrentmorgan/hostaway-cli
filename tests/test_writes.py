@@ -13,9 +13,9 @@ from hostaway_cli.writes import (
     DELETES_LISTING,
     PROTECTED_FIELDS,
     Change,
+    diff_rows,
     dropped,
     protected_fields_in,
-    render,
 )
 
 # The fields docs/adr/0001 names, in its own words. A field joins this set only by
@@ -102,6 +102,6 @@ def test_a_field_the_listing_does_not_carry_is_dropped() -> None:
 
 
 def test_a_secret_is_never_written_into_the_diff() -> None:
-    lines = render([Change(field="doorSecurityCode", before="4110", after="8341", secret=True)])
+    rows = diff_rows([Change(field="doorSecurityCode", before="4110", after="8341", secret=True)])
 
-    assert lines == ["  doorSecurityCode: *** -> ***"]
+    assert rows == [{"field": "doorSecurityCode", "before": "***", "after": "***"}]

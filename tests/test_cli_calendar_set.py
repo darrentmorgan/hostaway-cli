@@ -14,11 +14,14 @@ from hostaway_cli.cli import app
 from hostaway_mocks import (
     calendar_day,
     cli_env,
+    diff,
     mock_access_tokens,
     mock_endpoint,
     ok,
     plain,
+    readback,
     sent_body,
+    toon,
 )
 
 runner = CliRunner()
@@ -54,7 +57,7 @@ def test_setting_only_a_minimum_stay_is_an_ordinary_write(respx_mock: respx.Mock
         "startDate": "2026-08-01",
         "endDate": "2026-08-02",
     }
-    assert "minimum stay: stored" in plain(result.stdout)
+    assert readback(result.stdout)["minimum stay"] == "stored"
 
 
 def test_setting_availability_is_protected(respx_mock: respx.MockRouter) -> None:
@@ -109,7 +112,7 @@ def test_availability_is_sent_once_the_protected_flag_is_given(
         "startDate": "2026-08-01",
         "endDate": "2026-08-02",
     }
-    assert "availability: stored" in plain(result.stdout)
+    assert readback(result.stdout)["availability"] == "stored"
 
 
 def test_a_dry_run_shows_what_the_range_currently_holds_and_sends_nothing(
@@ -135,7 +138,8 @@ def test_a_dry_run_shows_what_the_range_currently_holds_and_sends_nothing(
     result = runner.invoke(app, ["calendar-set", "1001", *RANGE, "--min-stay", "3"], env=cli_env())
 
     assert result.exit_code == 0, result.output
-    assert "2026-08-01..2026-08-02 (2 days)" in plain(result.stdout)
-    assert "minimum stay: [2, 5] -> 3" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    data = toon(result.stdout)
+    assert (data["range"], data["days"]) == ("2026-08-01..2026-08-02", 2)
+    assert diff(result.stdout)["minimum stay"] == ("[2,5]", 3)
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not put.called

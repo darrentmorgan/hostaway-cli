@@ -14,11 +14,13 @@ from hostaway_cli.cli import app
 from hostaway_mocks import (
     amenity_catalog,
     cli_env,
+    hints,
     mock_access_tokens,
     mock_endpoint,
     ok,
     plain,
     sent_body,
+    toon,
     villa,
 )
 
@@ -62,8 +64,8 @@ def test_removing_an_amenity_the_listing_does_not_have_changes_nothing(
     )
 
     assert result.exit_code == 0, result.output
-    assert "Kitchen" in plain(result.stdout)
-    assert "No change" in plain(result.stdout)
+    assert "Not on the listing, so not removed: 5:Kitchen" in hints(result.stdout, "notices")
+    assert toon(result.stdout)["outcome"] == "no change - nothing to send"
     assert not put.called
 
 
@@ -82,11 +84,14 @@ def test_a_dry_run_shows_the_whole_set_before_and_after_and_sends_nothing(
     )
 
     assert result.exit_code == 0, result.output
-    assert "before (3): 1:Wifi, 2:Private pool, 3:Air conditioning" in plain(result.stdout)
-    assert "after  (3): 1:Wifi, 3:Air conditioning, 4:Pool towels" in plain(result.stdout)
-    assert "+ added:   4:Pool towels" in plain(result.stdout)
-    assert "- removed: 2:Private pool" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    data = toon(result.stdout)
+    assert data["before"] == ["1:Wifi", "2:Private pool", "3:Air conditioning"]
+    assert data["after"] == ["1:Wifi", "3:Air conditioning", "4:Pool towels"]
+    assert data["changes"] == [
+        {"change": "add", "id": 4, "name": "Pool towels"},
+        {"change": "remove", "id": 2, "name": "Private pool"},
+    ]
+    assert data["outcome"] == "dry run - nothing sent"
     assert not put.called
 
 

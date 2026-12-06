@@ -48,7 +48,9 @@ that can show the behaviour:
 
 1. **The CLI through the test runner**, with the transport's HTTP mocked. Most tests are
    here, because it is where an operator's experience is. Assert on the printed diff, the
-   exit code, or the request the mocked route received.
+   exit code, or the request the mocked route received. Decode the printed document with
+   `toon`, `diff`, `readback` and `hints` from `tests/hostaway_mocks.py` rather than
+   matching its text.
 2. **`HostawaySession` against mocked routes**, for behaviour that belongs to the session
    or the transport rather than to a command.
 3. **The pure builders as plain functions**, for payload and diff logic.

@@ -75,30 +75,34 @@ def protected_fields_in(changes: Sequence[Change]) -> list[str]:
     return names
 
 
-def render(changes: Sequence[Change]) -> list[str]:
-    """The before-and-after diff, one indented line per field."""
+def diff_rows(changes: Sequence[Change]) -> list[dict[str, Any]]:
+    """The before-and-after diff, one row per field, as the command prints it."""
     return [
-        f"  {change.name}: {_shown(change, change.before)} -> {_shown(change, change.after)}"
+        {
+            "field": change.name,
+            "before": _shown(change, change.before),
+            "after": _shown(change, change.after),
+        }
         for change in changes
     ]
 
 
-def _shown(change: Change, value: Any) -> str:
-    """One side of one diff line, with a secret reduced to whether it is set."""
+def _shown(change: Change, value: Any) -> Any:
+    """One side of one diff row, with a secret reduced to whether it is set."""
     if change.secret:
         return REDACTED if value not in (None, "") else UNSET
-    return repr(value)
+    return value
 
 
 # One field of a write beside the value the listing carries when it is read back.
 Observation = tuple[Change, Any]
 
 STORED = "stored"
-DROPPED = "dropped — Hostaway reported success and did not store it"
+DROPPED = "dropped"
 
 
-def render_readback(observations: Sequence[Observation]) -> list[str]:
-    """The read-back, one line per field: what the listing now carries, or does not.
+def readback_rows(observations: Sequence[Observation]) -> list[dict[str, str]]:
+    """The read-back, one row per field: stored, or dropped by Hostaway.
 
     A field written across a range or across a set of rows is observed once per row
     and reported once: it landed only if it landed everywhere.
@@ -106,7 +110,10 @@ def render_readback(observations: Sequence[Observation]) -> list[str]:
     verdicts: dict[str, bool] = {}
     for change, observed in observations:
         verdicts[change.name] = verdicts.get(change.name, True) and landed(change, observed)
-    return [f"  {name}: {STORED if stored else DROPPED}" for name, stored in verdicts.items()]
+    return [
+        {"field": name, "result": STORED if stored else DROPPED}
+        for name, stored in verdicts.items()
+    ]
 
 
 def dropped(observations: Sequence[Observation]) -> list[str]:

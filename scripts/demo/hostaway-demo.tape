@@ -31,10 +31,10 @@ Sleep 5s
 
 Type "clear"
 Enter
-Type "# One listing in full, as JSON. The banner is on stderr, so a pipe stays clean."
+Type "# One listing: the fields you read first, and the command that shows the rest."
 Enter
 Sleep 1s
-Type "hsctl get 1003 | head -16"
+Type "hsctl get 1003"
 Enter
 Sleep 4.5s
 

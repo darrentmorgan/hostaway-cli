@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 import respx
+from toon_format import decode
 
 BASE_URL = "https://api.hostaway.test/v1"
 ACCESS_TOKEN_PATH = "/accessTokens"
@@ -154,13 +155,65 @@ BOX_CHARS = re.compile(r"[\u256d\u256e\u2570\u256f\u2502\u2500]")
 
 
 def squashed(text: str) -> str:
-    """CLI output as one line: colour gone, rich's box gone, wrapping undone.
+    """CLI output as one line: colour gone, any box drawing gone, wrapping undone.
 
-    A refusal longer than the terminal is drawn inside a box and broken across
-    lines, so the sentence the operator actually reads is not a contiguous string
-    anywhere in the output. This is that sentence.
+    hsctl writes its own sentences on one line each, but a usage error raised by
+    Typer itself before any hsctl code runs may still arrive boxed and wrapped. This
+    is the sentence either way.
     """
     return " ".join(BOX_CHARS.sub(" ", plain(text)).split())
+
+
+HINT_BLOCK = re.compile(r"^(help|notices|examples)\[\d+\]:$")
+# A key at the top of a document: unindented, before its colon, array length or columns.
+TOP_LEVEL_KEY = re.compile(r"^([^\s:\[{\"]+)[\[{:]")
+
+
+def _split_document(stdout: str) -> tuple[list[str], dict[str, list[str]]]:
+    """A command's stdout as its TOON lines and its hint blocks, apart."""
+    data: list[str] = []
+    blocks: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in plain(stdout).splitlines():
+        if match := HINT_BLOCK.match(line):
+            current = blocks.setdefault(match.group(1), [])
+        elif current is not None and line.startswith("  "):
+            current.append(line.strip())
+        else:
+            current = None
+            data.append(line)
+    return data, blocks
+
+
+def toon(stdout: str) -> dict[str, Any]:
+    """A command's stdout decoded as TOON: its data, without the hint blocks.
+
+    ``help[N]:`` and ``notices[N]:`` hold one sentence per line for a reader to act
+    on, not values, so they are read with :func:`hints` and never decoded.
+    """
+    data, _ = _split_document(stdout)
+    keys = [found.group(1) for line in data if (found := TOP_LEVEL_KEY.match(line))]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    assert not repeated, f"stdout says {repeated} more than once, so a reader cannot tell which"
+    decoded = decode("\n".join(data))
+    assert isinstance(decoded, dict), decoded
+    return decoded
+
+
+def hints(stdout: str, block: str = "help") -> list[str]:
+    """The lines of one hint block a command printed: ``help`` unless named."""
+    _, blocks = _split_document(stdout)
+    return blocks.get(block, [])
+
+
+def diff(stdout: str) -> dict[str, tuple[Any, Any]]:
+    """A write's plan as field to ``(before, after)``, read off its ``changes`` table."""
+    return {row["field"]: (row["before"], row["after"]) for row in toon(stdout).get("changes", [])}
+
+
+def readback(stdout: str) -> dict[str, str]:
+    """What an applied write's read-back found, field to ``stored`` or ``dropped``."""
+    return {row["field"]: row["result"] for row in toon(stdout).get("readback", [])}
 
 
 # --- synthetic listings ----------------------------------------------------
