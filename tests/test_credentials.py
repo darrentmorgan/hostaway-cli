@@ -17,7 +17,7 @@ from hostaway_cli.cli import app
 from hostaway_cli.credentials import Credentials, CredentialsError, load_credentials
 from hostaway_cli.session import HOSTAWAY_API_BASE_URL
 from hostaway_cli.surface import Surface
-from hostaway_mocks import ACCOUNT_ID, BASE_URL, SECRET_KEY, cli_env
+from hostaway_mocks import ACCOUNT_ID, BASE_URL, SECRET_KEY, cli_env, toon
 
 runner = CliRunner()
 
@@ -49,7 +49,7 @@ def test_a_command_without_credentials_names_what_to_set_and_sends_nothing(
 
     assert result.exit_code == 2, result.output
     for variable in named:
-        assert variable in result.stderr
+        assert variable in toon(result.stdout)["error"]
     assert not respx_mock.calls
 
 

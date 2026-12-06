@@ -14,7 +14,8 @@ terminal.
       hsctl set 1001 --name "Villa Saka" --apply
               │
   command     ▼   cli.py — arguments, banner, diff, gate, read-back, exit codes
-  layer           writes.py · payloads.py · listing_payload.py · config.py
+  layer           axi.py - the TOON document, hints, errors and help on stdout
+                  writes.py · payloads.py · listing_payload.py · config.py
               │   reservations.py · export.py · doctor.py
               ▼
   session         session.py — HostawaySession, one account, one base URL
@@ -39,18 +40,27 @@ Every command that talks to Hostaway goes through one helper that builds the ses
 prints the surface banner before anything is sent, so no command can quietly skip saying
 which account and which surface it is on (`docs/adr/0004`).
 
+What a command prints is one document on stdout, built for an agent to read
+(`docs/adr/0005`): TOON data, then `notices[N]:` and `help[N]:` lines, and an `error:` with
+its `code:` when the command stops. `cli.py` decides the words;
+`src/hostaway_cli/axi.py` turns them into text, and owns the click classes behind the
+command tree, so a usage mistake, `--help` and the bare `hsctl` home view speak the same
+notation. The banner alone stays on stderr.
+
 A write command runs the same six steps:
 
 1. read the listing as it is now;
 2. build the change as a list of `Change` — field, before, after;
-3. print the diff, and any channel-facing notice, to stdout;
+3. print the listing, surface, account and diff, and any channel-facing notice, to stdout;
 4. stop there unless `--apply`; stop with the protected fields named unless
    `--allow-protected` too (`docs/adr/0001`);
 5. send it, then read the listing back and report any field Hostaway accepted and did not
-   store;
+   store, or say the write is unverified when the read-back itself fails;
 6. export, if `--export` was typed and the read-back was clean.
 
-Exit codes are part of the interface, because an operator's next move differs by failure:
+Exit codes are part of the interface, because an operator's next move differs by failure.
+The `code:` beside an error names the failure within one exit code - `protected`,
+`dropped`, `not_found`, `rate_limited` and the rest - so a caller can branch on one word:
 
 | Code | Meaning |
 | --- | --- |
@@ -64,10 +74,10 @@ Exit codes are part of the interface, because an operator's next move differs by
 
 These are plain modules: data in, data out, no HTTP and no terminal.
 
-- `src/hostaway_cli/writes.py` — `Change`, the diff rendering, the `PROTECTED_FIELDS` set
-  and the read-back comparison. The gate reads the fields in front of it, never the
-  command's name: `calendar-set --min-stay 3` is an ordinary write and the same command
-  with `--blocked` is a protected one (`docs/adr/0001`).
+- `src/hostaway_cli/writes.py` — `Change`, the diff and read-back rows, the
+  `PROTECTED_FIELDS` set and the read-back comparison. The gate reads the fields in front
+  of it, never the command's name: `calendar-set --min-stay 3` is an ordinary write and the
+  same command with `--blocked` is a protected one (`docs/adr/0001`).
 - `src/hostaway_cli/payloads.py` — pure builders for the listing, amenity and calendar
   write bodies, under Hostaway's own wire names.
 - `src/hostaway_cli/listing_payload.py` — merges a YAML draft with the operator's
@@ -153,8 +163,9 @@ Tests are written at three seams, highest first, and no new seam is introduced.
 
 1. **The CLI, through the runner, with the transport's HTTP mocked.** Most tests are here,
    because it is where an operator's experience is: `tests/test_cli_set.py`,
-   `tests/test_cli_backfill.py`, `tests/test_cli_export.py` and their neighbours assert on
-   the printed diff, the exit code and the request the mocked route received.
+   `tests/test_cli_backfill.py`, `tests/test_cli_export.py` and their neighbours decode
+   the printed document and assert on it, the exit code and the request the mocked route
+   received.
 2. **`HostawaySession` against mocked routes** — `tests/test_session_writes.py`,
    `tests/test_session_transport.py` and the other `test_session_*` files.
 3. **The pure builders as plain functions** — `tests/test_writes.py`,

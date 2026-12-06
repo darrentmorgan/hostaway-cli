@@ -24,6 +24,7 @@ from hostaway_cli.config import CONFIG_ENV_VAR, ConfigError, load_config
 from hostaway_cli.credentials import (
     ACCOUNT_ID_ENV_VAR,
     BASE_URL_ENV_VAR,
+    SECRET_KEY_ENV_VAR,
     TOKEN_CACHE_ENV_VAR,
     CredentialsError,
     environment,
@@ -33,8 +34,8 @@ from hostaway_cli.session import HOSTAWAY_API_BASE_URL
 from hostaway_cli.surface import surface_of
 from hostaway_cli.token_cache import TokenCache, TokenCacheError
 
-# Wide enough for the longest check name, so the details line up in a column.
-NAME_WIDTH = 13
+# Where the documented example configuration lives in a checkout of this repository.
+EXAMPLE_CONFIG = "src/hostaway_cli/config.example.yaml"
 
 __all__ = ["Check", "Outcome", "run_checks"]
 
@@ -54,14 +55,16 @@ class Check:
     name: str
     outcome: Outcome
     detail: str
+    # What to do about a WARN or a FAIL, as one instruction: doctor's report is read
+    # by whoever has to act on it, and a finding without its remedy is a search.
+    fix: str | None = None
 
-    def line(self) -> str:
-        """This check as the one line an operator reads."""
+    @property
+    def summary(self) -> str:
+        """The detail on one line, which is how the report prints it."""
         # A message from underneath can arrive over several lines; doctor's report
-        # is one line per check, so it is folded rather than allowed to break the
-        # column.
-        detail = " ".join(part.strip() for part in self.detail.splitlines() if part.strip())
-        return f"{self.outcome:<4}  {self.name:<{NAME_WIDTH}}  {detail}"
+        # is one row per check, so it is folded rather than allowed to break the row.
+        return " ".join(part.strip() for part in self.detail.splitlines() if part.strip())
 
 
 def run_checks(env: Mapping[str, str] | None = None) -> list[Check]:
@@ -80,7 +83,12 @@ def _credentials_check(env: Mapping[str, str]) -> Check:
     try:
         credentials = load_credentials(env)
     except CredentialsError as error:
-        return Check("credentials", Outcome.FAIL, str(error))
+        return Check(
+            "credentials",
+            Outcome.FAIL,
+            str(error),
+            fix=f"Set {ACCOUNT_ID_ENV_VAR} and {SECRET_KEY_ENV_VAR} in the environment",
+        )
     return Check(
         "credentials",
         Outcome.PASS,
@@ -98,6 +106,9 @@ def _surface_check(env: Mapping[str, str]) -> Check:
             Outcome.FAIL,
             f"{BASE_URL_ENV_VAR} is not a usable base URL: {base_url!r}. "
             f"Unset it for Hostaway itself, or give a full URL such as {HOSTAWAY_API_BASE_URL}.",
+            fix=(
+                f"Unset {BASE_URL_ENV_VAR}, or set it to a full URL such as {HOSTAWAY_API_BASE_URL}"
+            ),
         )
     return Check("surface", Outcome.PASS, f"{surface_of(base_url)} | {base_url}")
 
@@ -125,11 +136,17 @@ def _token_cache_check(env: Mapping[str, str]) -> Check:
             Outcome.WARN,
             f"{path} exists, but which account it should hold is unknown "
             f"until {ACCOUNT_ID_ENV_VAR} is set",
+            fix=f"Set {ACCOUNT_ID_ENV_VAR} so the cached token can be checked against it",
         )
     try:
         token = TokenCache(path=path, account_id=account_id).load()
     except TokenCacheError as error:
-        return Check("token cache", Outcome.FAIL, str(error))
+        return Check(
+            "token cache",
+            Outcome.FAIL,
+            str(error),
+            fix=f"Repair or delete {path}, or unset {TOKEN_CACHE_ENV_VAR}",
+        )
     mode = stat.S_IMODE(path.stat().st_mode)
     held = "an expired token; the next command replaces it" if token is None else "a live token"
     return Check(
@@ -153,11 +170,18 @@ def _configuration_check(env: Mapping[str, str]) -> Check:
             Outcome.WARN,
             f"{CONFIG_ENV_VAR} is not set; reads are fine, "
             "but create and backfill will refuse without house defaults",
+            fix=f"Before create or backfill, point {CONFIG_ENV_VAR} at your configuration file "
+            f"({EXAMPLE_CONFIG} documents every key)",
         )
     try:
         config = load_config(configured)
     except ConfigError as error:
-        return Check("configuration", Outcome.FAIL, str(error))
+        return Check(
+            "configuration",
+            Outcome.FAIL,
+            str(error),
+            fix=f"Correct the file {CONFIG_ENV_VAR} names ({EXAMPLE_CONFIG} documents every key)",
+        )
     return Check(
         "configuration",
         Outcome.PASS,

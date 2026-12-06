@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 import fake_hostaway
 from hostaway_cli.cli import app
 from hostaway_cli.session import HostawaySession
-from hostaway_mocks import ACCOUNT_ID, cli_env
+from hostaway_mocks import ACCOUNT_ID, cli_env, toon
 
 runner = CliRunner()
 
@@ -49,9 +49,9 @@ def test_listings_over_the_demo_server_names_the_sandbox_and_the_five_villas(
 
     assert result.exit_code == 0, result.output
     assert result.stderr.splitlines()[0] == f"hsctl SANDBOX | account {ACCOUNT_ID} | {sandbox}"
-    lines = result.stdout.splitlines()
-    assert lines[0] == "5 listings"
-    assert [line.split()[0] for line in lines[2:]] == ["1001", "1002", "1003", "1004", "1005"]
+    data = toon(result.stdout)
+    assert data["count"] == 5
+    assert [row["id"] for row in data["listings"]] == [1001, 1002, 1003, 1004, 1005]
 
 
 def test_listing_amenities_resolves_the_demo_account_catalog_into_names(sandbox: str) -> None:
@@ -61,10 +61,10 @@ def test_listing_amenities_resolves_the_demo_account_catalog_into_names(sandbox:
     )
 
     assert result.exit_code == 0, result.output
-    named = dict(row.split(maxsplit=1) for row in result.stdout.splitlines()[2:])
-    assert "Smoke detector" not in named.values()
-    assert "First aid kit" not in named.values()
-    assert "Linens" in named.values()
+    named = [row["name"] for row in toon(result.stdout)["amenities"]]
+    assert "Smoke detector" not in named
+    assert "First aid kit" not in named
+    assert "Linens" in named
 
 
 def test_calendar_answers_a_day_for_every_date_in_the_range(sandbox: str) -> None:
@@ -75,9 +75,9 @@ def test_calendar_answers_a_day_for_every_date_in_the_range(sandbox: str) -> Non
     )
 
     assert result.exit_code == 0, result.output
-    lines = result.stdout.splitlines()
-    assert lines[0] == "3 days 2027-01-04..2027-01-06"
-    assert [line.split()[0] for line in lines[2:]] == ["2027-01-04", "2027-01-05", "2027-01-06"]
+    data = toon(result.stdout)
+    assert data["range"] == "2027-01-04..2027-01-06"
+    assert [day["date"] for day in data["days"]] == ["2027-01-04", "2027-01-05", "2027-01-06"]
 
 
 def test_an_applied_amenity_write_lands_on_the_demo_account_and_reads_back(
@@ -90,7 +90,7 @@ def test_an_applied_amenity_write_lands_on_the_demo_account_and_reads_back(
     applied = runner.invoke(app, ["amenities-set", "1003", *added, "--apply"], env=env)
 
     assert applied.exit_code == 0, applied.output
-    assert "Verified." in applied.output
+    assert toon(applied.stdout)["outcome"] == "applied"
     after = runner.invoke(app, ["listing-amenities", "1003"], env=env)
     assert "Smoke detector" in after.stdout
     assert "First aid kit" in after.stdout
@@ -102,7 +102,7 @@ def test_a_dry_run_amenity_write_leaves_the_demo_account_alone(sandbox: str) -> 
     previewed = runner.invoke(app, ["amenities-set", "1003", "--add", "Smoke detector"], env=env)
 
     assert previewed.exit_code == 0, previewed.output
-    assert "DRY RUN" in previewed.output
+    assert toon(previewed.stdout)["outcome"] == "dry run - nothing sent"
     assert "Smoke detector" not in runner.invoke(app, ["listing-amenities", "1003"], env=env).stdout
 
 
@@ -132,10 +132,10 @@ def test_a_protected_calendar_write_needs_both_flags_and_then_blocks_the_range(
     assert refused.exit_code != 0
     assert "Nothing sent" in refused.output
     assert applied.exit_code == 0, applied.output
-    assert "Verified." in applied.output
-    days = runner.invoke(app, ["calendar", "1001", *window], env=env).stdout.splitlines()[2:]
-    assert [line.split()[1] for line in days] == ["no", "no", "no"]
-    assert [line.split()[3] for line in days] == ["5", "5", "5"]
+    assert toon(applied.stdout)["outcome"] == "applied"
+    days = toon(runner.invoke(app, ["calendar", "1001", *window], env=env).stdout)["days"]
+    assert [day["isAvailable"] for day in days] == [0, 0, 0]
+    assert [day["minimumStay"] for day in days] == [5, 5, 5]
 
 
 def test_reservation_lookup_prints_the_safe_fields_of_the_demo_stays(sandbox: str) -> None:
@@ -147,6 +147,7 @@ def test_reservation_lookup_prints_the_safe_fields_of_the_demo_stays(sandbox: st
             "2027-01-01",
             "--departure-end",
             "2027-01-31",
+            "--json",
         ],
         env=cli_env(HOSTAWAY_API_BASE_URL=sandbox),
     )
@@ -167,8 +168,8 @@ def test_the_demo_calendar_shows_the_nights_a_demo_reservation_occupies(sandbox:
     )
 
     assert result.exit_code == 0, result.output
-    availability = [line.split()[1] for line in result.stdout.splitlines()[2:]]
-    assert availability == ["yes", "no", "no", "no", "no", "no", "yes", "yes"]
+    availability = [day["isAvailable"] for day in toon(result.stdout)["days"]]
+    assert availability == [1, 0, 0, 0, 0, 0, 1, 1]
 
 
 @pytest.fixture
@@ -243,15 +244,17 @@ def test_setting_an_ordinary_listing_field_lands_and_reads_back(sandbox: str) ->
     applied = runner.invoke(app, ["set", "1002", "--max-guests", "9", "--apply"], env=env)
 
     assert applied.exit_code == 0, applied.output
-    assert "Verified." in applied.output
-    listing = json.loads(runner.invoke(app, ["get", "1002"], env=env).stdout)
+    assert toon(applied.stdout)["outcome"] == "applied"
+    listing = json.loads(runner.invoke(app, ["get", "1002", "--json"], env=env).stdout)
     assert listing["personCapacity"] == 9
 
 
 def test_captions_reads_the_photos_the_demo_listings_carry(sandbox: str, tmp_path: Path) -> None:
     """``listingImages`` is replace-semantics, so the demo listings need photos on them."""
     env = cli_env(HOSTAWAY_API_BASE_URL=sandbox)
-    photos = json.loads(runner.invoke(app, ["get", "1002"], env=env).stdout)["listingImages"]
+    photos = json.loads(runner.invoke(app, ["get", "1002", "--json"], env=env).stdout)[
+        "listingImages"
+    ]
     plan = tmp_path / "captions.json"
     plan.write_text(
         json.dumps([{"id": photo["id"], "caption": "Pool at dawn"} for photo in photos]),
@@ -261,8 +264,10 @@ def test_captions_reads_the_photos_the_demo_listings_carry(sandbox: str, tmp_pat
     applied = runner.invoke(app, ["captions", "1002", str(plan), "--apply"], env=env)
 
     assert applied.exit_code == 0, applied.output
-    assert "Verified." in applied.output
-    after = json.loads(runner.invoke(app, ["get", "1002"], env=env).stdout)["listingImages"]
+    assert toon(applied.stdout)["outcome"] == "applied"
+    after = json.loads(runner.invoke(app, ["get", "1002", "--json"], env=env).stdout)[
+        "listingImages"
+    ]
     assert [photo["airbnbCaption"] for photo in after] == ["Pool at dawn"] * len(photos)
 
 
@@ -280,10 +285,10 @@ def test_exporting_a_demo_listing_previews_first_and_then_reaches_the_channel_st
     applied = runner.invoke(app, ["export", "1001", "--apply"], env=env)
 
     assert previewed.exit_code == 0, previewed.output
-    assert "DRY RUN" in previewed.output
+    assert toon(previewed.stdout)["outcome"] == "dry run - nothing sent"
     assert applied.exit_code == 0, applied.output
     assert "Channel-facing" in applied.output
-    assert "Export to airbnb triggered" in applied.output
+    assert toon(applied.stdout)["outcome"].startswith("triggered to airbnb")
 
 
 def test_a_write_that_asks_to_export_lands_on_the_demo_account_and_then_exports(
@@ -297,9 +302,12 @@ def test_a_write_that_asks_to_export_lands_on_the_demo_account_and_then_exports(
     )
 
     assert applied.exit_code == 0, applied.output
-    assert "Verified." in applied.output
-    assert "Export to airbnb triggered" in applied.output
-    assert json.loads(runner.invoke(app, ["get", "1002"], env=env).stdout)["personCapacity"] == 8
+    assert toon(applied.stdout)["outcome"] == "applied"
+    assert toon(applied.stdout)["export"].startswith("triggered to airbnb")
+    assert (
+        json.loads(runner.invoke(app, ["get", "1002", "--json"], env=env).stdout)["personCapacity"]
+        == 8
+    )
 
 
 async def test_the_demo_account_can_be_walked_a_page_at_a_time(session: HostawaySession) -> None:

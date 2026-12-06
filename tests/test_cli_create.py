@@ -8,7 +8,6 @@ payload but the two moments nothing may be sent: no configuration to merge, and 
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import httpx
@@ -20,13 +19,15 @@ from typer.testing import CliRunner, Result
 from hostaway_cli.cli import app
 from hostaway_mocks import (
     cli_env,
+    hints,
     mock_access_tokens,
     mock_catalogs,
     mock_endpoint,
     ok,
-    plain,
+    readback,
     sent_body,
     squashed,
+    toon,
     villas,
 )
 
@@ -154,8 +155,8 @@ def configured_env(**overrides: str | None) -> dict[str, str | None]:
 
 
 def previewed_payload(stdout: str) -> dict[str, object]:
-    """The JSON payload the command printed, read back off its own output."""
-    body, _ = json.JSONDecoder().raw_decode(stdout[stdout.index("{") :])
+    """The payload the command's plan printed, read back off its own output."""
+    body = toon(stdout)["payload"]
     assert isinstance(body, dict)
     return body
 
@@ -204,7 +205,7 @@ def test_create_without_a_configuration_refuses_and_sends_nothing(
     result = runner.invoke(app, ["create", str(DRAFT_PATH)], env=cli_env())
 
     assert result.exit_code == 2, result.output
-    assert "HSCTL_CONFIG is not set" in plain(result.stderr)
+    assert "HSCTL_CONFIG is not set" in toon(result.stdout)["error"]
     assert not post.called
     assert not tokens.called
 
@@ -219,8 +220,8 @@ def test_create_with_a_configuration_path_that_names_no_file_refuses(
     result = runner.invoke(app, ["create", str(DRAFT_PATH)], env=cli_env(HSCTL_CONFIG=str(absent)))
 
     assert result.exit_code == 2, result.output
-    assert f"Configuration file not found: {absent}" in plain(result.stderr)
-    assert "config.example.yaml" in plain(result.stderr)
+    assert f"Configuration file not found: {absent}" in toon(result.stdout)["error"]
+    assert "config.example.yaml" in result.stdout
     assert not post.called
     assert not tokens.called
 
@@ -238,7 +239,7 @@ def test_create_previews_the_whole_payload_and_sends_nothing(
 
     assert result.exit_code == 0, result.output
     assert previewed_payload(result.stdout) == EXPECTED_PAYLOAD
-    assert "DRY RUN" in plain(result.stdout)
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not post.called
 
 
@@ -279,11 +280,11 @@ def test_apply_posts_the_payload_once_and_reads_the_new_listing_back(
 
     assert result.exit_code == 0, result.output
     assert sent_body(post) == EXPECTED_PAYLOAD
-    assert f"Created listing {NEW_LISTING_ID}." in plain(result.stdout)
-    assert "listingAmenities: stored" in plain(result.stdout)
-    assert "price: stored" in plain(result.stdout)
-    assert "Verified." in plain(result.stdout)
-    assert "DRY RUN" not in plain(result.stdout)
+    assert toon(result.stdout)["created"] == NEW_LISTING_ID
+    assert readback(result.stdout)["listingAmenities"] == "stored"
+    assert readback(result.stdout)["price"] == "stored"
+    assert toon(result.stdout)["outcome"] == "applied"
+    assert "dry run" not in result.stdout
 
 
 def test_a_field_the_new_listing_did_not_keep_is_named_and_the_command_fails(
@@ -315,9 +316,10 @@ def test_a_field_the_new_listing_did_not_keep_is_named_and_the_command_fails(
     )
 
     assert result.exit_code == 1, result.output
-    assert "cancellationPolicyId: stored" in plain(result.stdout)
-    assert "airbnbCancellationPolicyId: dropped" in plain(result.stdout)
-    assert "Dropped by Hostaway: airbnbCancellationPolicyId, " in plain(result.stdout)
+    assert readback(result.stdout)["cancellationPolicyId"] == "stored"
+    assert readback(result.stdout)["airbnbCancellationPolicyId"] == "dropped"
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "did not store airbnbCancellationPolicyId, " in toon(result.stdout)["error"]
 
 
 def test_a_name_the_account_already_carries_is_refused_before_anything_is_sent(
@@ -422,10 +424,13 @@ def test_a_create_carrying_money_fields_is_refused_without_the_protected_flag(
     result = runner.invoke(app, ["create", str(DRAFT_PATH), "--apply"], env=configured_env())
 
     assert result.exit_code == 3, result.output
-    assert (
-        "Protected fields in this change: price, currency, cleaning fee, damage deposit"
-        in plain(result.stdout)
-    )
+    assert toon(result.stdout)["protected"] == [
+        "price",
+        "currency",
+        "cleaning fee",
+        "damage deposit",
+    ]
+    assert toon(result.stdout)["code"] == "protected"
     assert "--allow-protected" in squashed(result.output)
     assert not post.called
 
@@ -442,8 +447,8 @@ def test_the_money_fields_are_named_on_a_dry_run_that_needs_no_flag_at_all(
     result = runner.invoke(app, ["create", str(DRAFT_PATH)], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "Protected fields in this change: price, currency" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    assert toon(result.stdout)["protected"][:2] == ["price", "currency"]
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not post.called
 
 
@@ -547,3 +552,32 @@ def test_a_draft_key_written_as_the_wrong_kind_of_thing_is_refused_before_any_ca
     assert named in squashed(result.output)
     assert not tokens.called
     assert not post.called
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(201, json={"status": "success", "result": {}}),
+        httpx.Response(503, json={"status": "fail", "message": "Service unavailable"}),
+    ],
+    ids=["success without an id", "server error"],
+)
+def test_a_create_that_may_have_landed_sends_the_operator_to_look_before_retrying(
+    respx_mock: respx.MockRouter, answer: httpx.Response
+) -> None:
+    """A listing may exist after either answer, so "nothing was created" would be false."""
+    mock_access_tokens(respx_mock)
+    mock_catalogs(respx_mock)
+    mock_endpoint(respx_mock, "GET", "/listings", steps=[ok(villas(), count=5)])
+    post = mock_endpoint(respx_mock, "POST", "/listings", steps=[answer])
+
+    result = runner.invoke(
+        app, ["create", str(DRAFT_PATH), "--apply", "--allow-protected"], env=configured_env()
+    )
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["error"].startswith("The create may or may not have happened")
+    assert hints(result.stdout) == [
+        "Run `hsctl listings` and look for the draft's title before running create again"
+    ]
+    assert post.call_count == 1

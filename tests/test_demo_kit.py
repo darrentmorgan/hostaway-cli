@@ -142,9 +142,9 @@ def test_the_kit_expects_a_listing_argument_wherever_the_help_shows_one(command:
     """The listing check reads the first argument, so it has to know which commands take one.
 
     The usage line an operator reads is the independent witness here: a command that
-    prints ``{listing_id}`` in it and is missing below has its listings unchecked.
+    prints ``<listing_id>`` in it and is missing below has its listings unchecked.
     """
-    assert (command in TAKES_A_LISTING) == ("{listing_id}" in options_of(command))
+    assert (command in TAKES_A_LISTING) == ("<listing_id>" in options_of(command))
 
 
 def test_every_option_the_kit_types_is_one_that_command_still_has() -> None:

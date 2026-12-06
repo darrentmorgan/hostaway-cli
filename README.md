@@ -70,7 +70,7 @@ hsctl LIVE | account 123456 | https://api.hostaway.com/v1
 `LIVE` appears only when the base URL's host is `api.hostaway.com`; any other base URL — a
 demo server, a stand-in, a proxy — is `SANDBOX`. The judgement is made from the URL alone,
 never from a flag, because a flag can be set wrongly in either direction (`docs/adr/0004`).
-The banner goes to stderr, so `hsctl get 100001 > listing.json` still gets clean JSON.
+The banner goes to stderr, so `hsctl get 100001 --json > listing.json` still gets clean JSON.
 
 ### The token cache
 
@@ -108,21 +108,60 @@ find a missing secret or an unsafe token cache before a command that matters:
 
 ```
 $ hsctl doctor
-PASS  credentials    account 123456, secret key set, both from the environment
-PASS  surface        LIVE | https://api.hostaway.com/v1
-PASS  token cache    /home/you/.cache/hsctl/token.json is mode 0600 and holds a live token for account 123456
-WARN  configuration  HSCTL_CONFIG is not set; reads are fine, but create and backfill will refuse without house defaults
+checks[4]{check,outcome,detail}:
+  credentials,PASS,"account 123456, secret key set, both from the environment"
+  surface,PASS,"LIVE | https://api.hostaway.com/v1"
+  token cache,PASS,/home/you/.cache/hsctl/token.json is mode 0600 and holds a live token for account 123456
+  configuration,WARN,"HSCTL_CONFIG is not set; reads are fine, but create and backfill will refuse without house defaults"
+summary: "3 pass, 1 warn, 0 fail"
+help[1]:
+  Before create or backfill, point HSCTL_CONFIG at your configuration file (src/hostaway_cli/config.example.yaml documents every key)
 ```
 
 Every check reports, whatever the ones before it found. `FAIL` means something is wrong and
 `doctor` exits `2`; `WARN` means something optional is absent — no token cache, no
-configuration — and does not. The report goes to stdout and the verdict to stderr.
+configuration — and does not. The whole report goes to stdout: a failed check closes it
+with `error:`, and the fix for each check that did not pass is listed under `help`.
+
+## Output
+
+`hsctl` is written to be driven by an agent as much as by a person, so every command prints
+one document to stdout: data in [TOON](https://github.com/toon-format/toon), a compact
+notation that reads as text and parses as data, then `notices` and `help` lines, which are
+plain sentences (`docs/adr/0005`). The surface banner stays on stderr.
+
+- `hsctl` with no command prints its home view: what it is, the surface and account it is
+  pointed at, the setup summary and the commands.
+- A list is a table with its count (`count: 2 of 5 total`), and an empty result says so in
+  words rather than printing nothing.
+- A `help[N]:` block closes most documents with the next command to run; `notices[N]:` holds
+  what a reader must not miss before acting.
+- An error is on stdout too: `error:` says what went wrong, `code:` names the kind for a
+  program to branch on, and `help` says how to fix it. The exit status is unchanged
+  (see Export).
+- An unknown flag is refused with the command's valid flags listed, and exits `2`.
+- `hsctl <command> --help` lists every flag with its type and default, and examples.
+- `hsctl --version` (or `-v`, `-V`) prints the bare version.
+
+`skills/hsctl/SKILL.md` is an [Agent Skill](https://agentskills.io) that teaches an agent the
+same conventions and the write rules before it runs anything. Copy the `skills/hsctl` folder
+into your agent's skills folder to use it.
+
+The codes are `usage` and `setup` (exit `2`); `protected` (exit `3`); and, for Hostaway
+refusing or a write it did not keep (exit `1`), `auth`, `forbidden`, `not_found`, `rejected`,
+`rate_limited`, `hostaway_down`, `unreachable`, `protocol`, `dropped` and `sent_unverified`.
+`export_failed` exits `4` when a write landed and its export then failed, and `1` when
+`hsctl export` alone failed. A failed create or read-back carries its own reason as the code:
+after `create_ambiguous` or `create_no_positive_id` a listing may exist, so look before
+creating again.
 
 ## Reads
 
 ```sh
 hsctl listings                              # ID, name, internal name, channel status
-hsctl get 100001                            # one listing in full, as JSON
+hsctl get 100001                            # one listing's key fields; --full for all
+hsctl get 100001 --fields price,cleaningFee # exact fields, whole
+hsctl get 100001 --json > listing.json      # every field as JSON, for a file
 hsctl reservation-lookup --departure-start 2026-07-01 --departure-end 2026-07-31
 hsctl calendar 100001 --start 2026-07-01 --end 2026-07-07
 hsctl amenities --search wifi               # the account's amenity catalog
@@ -131,7 +170,9 @@ hsctl listing-amenities 100001              # one listing's amenities, resolved 
 
 `reservation-lookup` searches by check-out window, which is required and bounded; add
 `--listing` to narrow it to one listing, or `--reservation-id` (repeatable) to name exact
-reservations by their Hostaway or channel ID. It prints JSON to stdout, so it pipes.
+reservations by their Hostaway or channel ID. It prints a table of the safe fields below
+and a total per currency; `--fields` picks columns among the safe fields only, and `--json`
+prints them as JSON for another program.
 
 ### Safe reservation fields
 
@@ -182,10 +223,13 @@ write, answer success and silently store none of it. A field that did not land i
 the command exits non-zero.
 
 ```
-Applied. Read-back:
-  name: stored
-  city: dropped — Hostaway reported success and did not store it
-Dropped by Hostaway: city.
+readback[2]{field,result}:
+  name,stored
+  city,dropped
+error: Hostaway reported success and did not store city.
+code: dropped
+help[1]:
+  Run `hsctl get 1001 --fields name,city` to see what it carries now
 ```
 
 ### The commands
@@ -274,7 +318,7 @@ hsctl backfill 1001 --force --apply           # the contact block too, over what
 
 Like `create`, it refuses without `HSCTL_CONFIG`: there is no built-in house default to fall
 back on (`docs/adr/0002`). A listing that already answers the whole configuration prints
-`nothing to backfill` and makes no request, `--apply` or not.
+`outcome: no change - nothing to send` and makes no request, `--apply` or not.
 
 `--markups` adds the configured channel multipliers. They are **ordinary** fields — a markup
 multiplies an amount rather than being one — so they need no `--allow-protected`; they are off
@@ -344,15 +388,17 @@ different repairs — the listing is right on Hostaway and stale on the channel,
 write would fix nothing:
 
 ```
-Applied. Read-back:
-  description: stored
-Verified.
-Export to airbnb FAILED — but the write applied and was verified. The listing is saved on
-Hostaway and stale on the channel; re-run: hsctl export 1001 --apply
+readback[1]{field,result}:
+  description,stored
+outcome: applied
+error: "The write applied and was verified, then the export to airbnb failed: the listing is saved on Hostaway and stale on the channel."
+code: export_failed
+help[1]:
+  Run `hsctl export 1001 --apply` to retry the export alone; re-running the write repairs nothing
 ```
 
 That case exits `4`, its own code: `1` is Hostaway refusing, `2` is a setup problem, `3` is the
-protected-field gate refusing to send.
+protected-field gate refusing to send. The `code:` line says the same in words.
 
 ## Trying it without a Hostaway account
 
@@ -397,7 +443,7 @@ and what a pull request is expected to carry.
 | --- | --- |
 | `CONTEXT.md` | the vocabulary: what a listing, a surface, a protected field and a read-back are |
 | `docs/architecture.md` | the command, session and transport layers, and what each one owns |
-| `docs/adr/` | the four decisions behind the safety model |
+| `docs/adr/` | the decisions behind the safety model and the output |
 | `CONTRIBUTING.md` | toolchain, checks, test seams, live tests |
 | `SECURITY.md` | reporting a vulnerability, and what this tool promises |
 | `CHANGELOG.md` | what has changed |

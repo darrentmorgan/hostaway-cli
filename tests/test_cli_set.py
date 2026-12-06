@@ -11,7 +11,19 @@ import respx
 from typer.testing import CliRunner
 
 from hostaway_cli.cli import app
-from hostaway_mocks import cli_env, mock_access_tokens, mock_endpoint, ok, plain, sent_body, villa
+from hostaway_mocks import (
+    cli_env,
+    diff,
+    hints,
+    mock_access_tokens,
+    mock_endpoint,
+    ok,
+    plain,
+    readback,
+    sent_body,
+    toon,
+    villa,
+)
 
 runner = CliRunner()
 
@@ -25,8 +37,8 @@ def test_set_previews_the_change_and_sends_nothing(respx_mock: respx.MockRouter)
     result = runner.invoke(app, ["set", "1001", "--name", "Villa Saka Retreat"], env=cli_env())
 
     assert result.exit_code == 0, result.output
-    assert "name: 'Villa Saka' -> 'Villa Saka Retreat'" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    assert diff(result.stdout)["name"] == ("Villa Saka", "Villa Saka Retreat")
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not put.called
 
 
@@ -47,8 +59,8 @@ def test_apply_sends_the_change_and_reads_the_listing_back(respx_mock: respx.Moc
 
     assert result.exit_code == 0, result.output
     assert sent_body(put) == {"name": "Villa Saka Retreat"}
-    assert "name: stored" in plain(result.stdout)
-    assert "DRY RUN" not in plain(result.stdout)
+    assert readback(result.stdout)["name"] == "stored"
+    assert "dry run" not in result.stdout
 
 
 def test_a_field_hostaway_discarded_is_named_and_the_command_fails(
@@ -75,9 +87,10 @@ def test_a_field_hostaway_discarded_is_named_and_the_command_fails(
     )
 
     assert result.exit_code != 0, result.output
-    assert "name: stored" in plain(result.stdout)
-    assert "city: dropped" in plain(result.stdout)
-    assert "Dropped by Hostaway: city." in plain(result.stdout)
+    assert readback(result.stdout)["name"] == "stored"
+    assert readback(result.stdout)["city"] == "dropped"
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "did not store city." in toon(result.stdout)["error"]
 
 
 def test_a_protected_field_is_refused_without_the_protected_flag(
@@ -116,7 +129,7 @@ def test_a_protected_field_is_sent_once_the_protected_flag_is_given(
 
     assert result.exit_code == 0, result.output
     assert sent_body(put) == {"price": 575}
-    assert "price: stored" in plain(result.stdout)
+    assert readback(result.stdout)["price"] == "stored"
 
 
 def test_a_protected_dry_run_names_the_protected_fields_and_sends_nothing(
@@ -130,8 +143,8 @@ def test_a_protected_dry_run_names_the_protected_fields_and_sends_nothing(
     result = runner.invoke(app, ["set", "1001", "--field", "price=575"], env=cli_env())
 
     assert result.exit_code == 0, result.output
-    assert "price: 275 -> 575" in plain(result.stdout)
-    assert "protected" in plain(result.stdout).lower()
+    assert diff(result.stdout)["price"] == (275, 575)
+    assert toon(result.stdout)["protected"] == ["price"]
     assert not put.called
 
 
@@ -193,7 +206,7 @@ def test_the_door_code_is_sent_from_the_environment_and_never_printed(
     assert result.exit_code == 0, result.output
     assert sent_body(put) == {"doorSecurityCode": "8341"}
     assert "8341" not in plain(result.output)
-    assert "doorSecurityCode: (unset) -> ***" in plain(result.stdout)
+    assert diff(result.stdout)["doorSecurityCode"] == ("(unset)", "***")
 
 
 def test_the_door_code_option_refuses_a_blank_environment_variable(
@@ -264,4 +277,23 @@ def test_a_field_named_twice_is_refused_rather_than_resolved_silently(
 
     assert result.exit_code != 0, result.output
     assert "name" in plain(result.output)
+    assert not token.called
+
+
+def test_a_wifi_password_on_the_command_line_is_sent_to_the_route_that_writes_it(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """set has no wifi option; telling the operator to use --door-code wrote nothing."""
+    token = mock_access_tokens(respx_mock)
+
+    result = runner.invoke(
+        app, ["set", "1001", "--field", "wifiPassword=hunter22", "--apply"], env=cli_env()
+    )
+
+    assert result.exit_code == 2, result.output
+    assert hints(result.stdout)[0] == (
+        "Export HSCTL_WIFI_PASSWORD, then run `hsctl backfill <listing_id> <draft.yaml>` "
+        "with a draft naming the wifi network"
+    )
+    assert "hunter22" not in result.output
     assert not token.called

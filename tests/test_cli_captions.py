@@ -22,7 +22,9 @@ from hostaway_mocks import (
     ok,
     photo,
     plain,
+    readback,
     sent_body,
+    toon,
     villa,
 )
 
@@ -50,9 +52,13 @@ def test_a_dry_run_names_the_photos_that_change_and_sends_nothing(
     result = runner.invoke(app, ["captions", "1001", plan], env=cli_env())
 
     assert result.exit_code == 0, result.output
-    assert "1 of 2 photos change" in plain(result.stdout)
-    assert "'Pool at dusk' -> 'Pool at sunset'" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    data = toon(result.stdout)
+    assert data["photos"] == "1 of 2 change"
+    assert (data["changes"][0]["before"], data["changes"][0]["after"]) == (
+        "Pool at dusk",
+        "Pool at sunset",
+    )
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not put.called
 
 
@@ -98,7 +104,7 @@ def test_apply_sends_every_photo_with_all_four_captions(
             },
         ]
     }
-    assert "photo 1: stored" in plain(result.stdout)
+    assert readback(result.stdout)["photo 1"] == "stored"
 
 
 def test_a_plan_that_omits_a_live_photo_is_a_protected_deletion(
@@ -174,5 +180,6 @@ def test_a_caption_hostaway_did_not_store_is_reported(
     result = runner.invoke(app, ["captions", "1001", plan, "--apply"], env=cli_env())
 
     assert result.exit_code != 0, result.output
-    assert "photo 1: dropped" in plain(result.stdout)
-    assert "Dropped by Hostaway: photo 1." in plain(result.stdout)
+    assert readback(result.stdout)["photo 1"] == "dropped"
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "did not store photo 1." in toon(result.stdout)["error"]

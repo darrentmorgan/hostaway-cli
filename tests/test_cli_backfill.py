@@ -7,6 +7,7 @@ belong on this listing, given what it already carries.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import respx
@@ -18,12 +19,16 @@ from hostaway_cli.config import load_config
 from hostaway_mocks import (
     bed_type_catalog,
     cli_env,
+    diff,
+    hints,
     mock_access_tokens,
     mock_endpoint,
     ok,
     plain,
+    readback,
     sent_body,
     squashed,
+    toon,
     villa,
 )
 
@@ -53,9 +58,9 @@ def test_a_backfill_shows_the_house_defaults_and_sends_nothing(
     result = runner.invoke(app, ["backfill", str(LISTING_ID)], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "cancellationPolicyId: None -> 2001" in plain(result.stdout)
-    assert "contactEmail: None -> 'stays@example.com'" in plain(result.stdout)
-    assert "DRY RUN" in plain(result.stdout)
+    assert diff(result.stdout)["cancellationPolicyId"] == (None, 2001)
+    assert diff(result.stdout)["contactEmail"] == (None, "stays@example.com")
+    assert toon(result.stdout)["outcome"] == "dry run - nothing sent"
     assert not put.called
 
 
@@ -70,9 +75,9 @@ def test_a_house_default_the_listing_already_carries_is_not_a_change(
     result = runner.invoke(app, ["backfill", str(LISTING_ID)], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "language:" not in plain(result.stdout)
-    assert "cancellationPolicyId:" not in plain(result.stdout)
-    assert "airbnbCancellationPolicyId: None -> 2002" in plain(result.stdout)
+    assert "language" not in diff(result.stdout)
+    assert "cancellationPolicyId" not in diff(result.stdout)
+    assert diff(result.stdout)["airbnbCancellationPolicyId"] == (None, 2002)
 
 
 def test_every_configured_house_default_reaches_the_listing_even_with_no_draft(
@@ -109,10 +114,10 @@ def test_every_configured_house_default_reaches_the_listing_even_with_no_draft(
     )
 
     assert result.exit_code == 0, result.output
-    assert "backfilling 4 fields" in plain(result.stdout)
-    assert "checkInTimeEnd: None -> 22" in plain(result.stdout)
-    assert "wifiUsername: None -> 'HOUSE-NET'" in plain(result.stdout)
-    assert "squareMeters: None -> 100" in plain(result.stdout)
+    assert len(diff(result.stdout)) == 4
+    assert diff(result.stdout)["checkInTimeEnd"] == (None, 22)
+    assert diff(result.stdout)["wifiUsername"] == (None, "HOUSE-NET")
+    assert diff(result.stdout)["squareMeters"] == (None, 100)
     assert sent_body(put) == configured
 
 
@@ -131,10 +136,11 @@ def test_a_populated_fill_only_if_empty_field_is_left_alone_and_an_empty_one_is_
     result = runner.invoke(app, ["backfill", str(LISTING_ID)], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "contactName:" not in plain(result.stdout)
-    assert "contactEmail: '' -> 'stays@example.com'" in plain(result.stdout)
-    assert "Left alone" in plain(result.stdout)
-    assert "contactName" in plain(result.stdout)
+    assert "contactName" not in diff(result.stdout)
+    assert diff(result.stdout)["contactEmail"] == ("", "stays@example.com")
+    left_alone = [n for n in hints(result.stdout, "notices") if n.startswith("Left alone")]
+    assert left_alone
+    assert "contactName" in left_alone[0]
 
 
 def test_force_overwrites_a_populated_fill_only_if_empty_field(
@@ -148,7 +154,7 @@ def test_force_overwrites_a_populated_fill_only_if_empty_field(
     result = runner.invoke(app, ["backfill", str(LISTING_ID), "--force"], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "contactName: 'Ari' -> 'Guest'" in plain(result.stdout)
+    assert diff(result.stdout)["contactName"] == ("Ari", "Guest")
     assert "Left alone" not in plain(result.stdout)
 
 
@@ -167,7 +173,7 @@ def test_a_listing_that_already_answers_the_configuration_is_left_untouched(
     result = runner.invoke(app, ["backfill", str(LISTING_ID), "--apply"], env=configured_env())
 
     assert result.exit_code == 0, result.output
-    assert "nothing to backfill" in plain(result.stdout)
+    assert toon(result.stdout)["outcome"] == "no change - nothing to send"
     assert not put.called
 
 
@@ -195,9 +201,9 @@ def test_apply_sends_only_the_fields_the_diff_showed_and_reads_the_listing_back(
 
     assert result.exit_code == 0, result.output
     assert sent_body(put) == expected
-    assert "contactEmail: stored" in plain(result.stdout)
-    assert "Verified." in plain(result.stdout)
-    assert "DRY RUN" not in plain(result.stdout)
+    assert readback(result.stdout)["contactEmail"] == "stored"
+    assert toon(result.stdout)["outcome"] == "applied"
+    assert "dry run" not in result.stdout
 
 
 def test_a_house_default_hostaway_discarded_is_named_and_the_command_fails(
@@ -219,9 +225,10 @@ def test_a_house_default_hostaway_discarded_is_named_and_the_command_fails(
     result = runner.invoke(app, ["backfill", str(LISTING_ID), "--apply"], env=configured_env())
 
     assert result.exit_code == 1, result.output
-    assert "cancellationPolicyId: stored" in plain(result.stdout)
-    assert "marriottCancellationPolicyId: dropped" in plain(result.stdout)
-    assert "Dropped by Hostaway: marriottCancellationPolicyId." in plain(result.stdout)
+    assert readback(result.stdout)["cancellationPolicyId"] == "stored"
+    assert readback(result.stdout)["marriottCancellationPolicyId"] == "dropped"
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "did not store marriottCancellationPolicyId." in toon(result.stdout)["error"]
 
 
 def test_the_configured_markups_stay_out_of_a_backfill_that_did_not_ask_for_them(
@@ -259,11 +266,11 @@ def test_markups_are_ordinary_fields_and_apply_without_the_protected_flag(
     )
 
     assert result.exit_code == 0, result.output
-    assert "airbnbOfficialListingMarkup: None -> 1.2" in plain(result.stdout)
+    assert diff(result.stdout)["airbnbOfficialListingMarkup"] == (None, 1.2)
     assert sent_body(put) == landed
     assert "Channel markups in this change: airbnbOfficialListingMarkup, " in plain(result.stdout)
-    assert "Protected fields in this change" not in plain(result.stdout)
-    assert "Verified." in plain(result.stdout)
+    assert "protected" not in toon(result.stdout)
+    assert toon(result.stdout)["outcome"] == "applied"
 
 
 def test_backfill_without_a_configuration_refuses_and_sends_nothing(
@@ -278,7 +285,7 @@ def test_backfill_without_a_configuration_refuses_and_sends_nothing(
     result = runner.invoke(app, ["backfill", str(LISTING_ID)], env=cli_env())
 
     assert result.exit_code == 2, result.output
-    assert "HSCTL_CONFIG is not set" in plain(result.stderr)
+    assert "HSCTL_CONFIG is not set" in toon(result.stdout)["error"]
     assert not put.called
     assert not tokens.called
 
@@ -303,7 +310,8 @@ def test_a_protected_house_default_still_needs_the_protected_flag(
     )
 
     assert result.exit_code == 3, result.output
-    assert "cleaning fee" in plain(result.stderr)
+    assert toon(result.stdout)["code"] == "protected"
+    assert "cleaning fee" in toon(result.stdout)["error"]
     assert not put.called
 
 
@@ -322,12 +330,15 @@ def test_a_draft_adds_the_property_facts_a_create_never_sent(
     )
 
     assert result.exit_code == 0, result.output
-    assert "homeawayPropertyHeadline: None -> 'Villa Nira — clifftop pool villa'" in plain(
-        result.stdout
+    assert diff(result.stdout)["homeawayPropertyHeadline"] == (
+        None,
+        "Villa Nira — clifftop pool villa",
     )
-    assert "squareMeters: None -> 320" in plain(result.stdout)
-    assert "wifiUsername: None -> 'NIRA-GUEST'" in plain(result.stdout)
-    assert "listingBedTypes: None -> [{'bedTypeId': 1101," in plain(result.stdout)
+    assert diff(result.stdout)["squareMeters"] == (None, 320)
+    assert diff(result.stdout)["wifiUsername"] == (None, "NIRA-GUEST")
+    before, after = diff(result.stdout)["listingBedTypes"]
+    assert before is None
+    assert json.loads(after)[0]["bedTypeId"] == 1101
 
 
 def test_a_draft_speaks_for_itself_and_stays_silent_over_the_rest_of_the_configuration(
@@ -366,8 +377,8 @@ def test_a_draft_speaks_for_itself_and_stays_silent_over_the_rest_of_the_configu
     )
 
     assert result.exit_code == 0, result.output
-    assert "squareMeters: None -> 320" in plain(result.stdout)
-    assert "checkInTimeEnd: None -> 22" in plain(result.stdout)
+    assert diff(result.stdout)["squareMeters"] == (None, 320)
+    assert diff(result.stdout)["checkInTimeEnd"] == (None, 22)
     assert sent_body(put) == expected
 
 
@@ -386,7 +397,7 @@ def test_the_network_secret_is_shown_as_set_and_never_printed(
     )
 
     assert result.exit_code == 0, result.output
-    assert "wifiPassword: (unset) -> ***" in plain(result.stdout)
+    assert diff(result.stdout)["wifiPassword"] == ("(unset)", "***")
     assert "a-network-secret" not in plain(result.stdout)
 
 
@@ -411,7 +422,7 @@ def test_a_network_name_is_shown_without_its_password_but_never_written_alone(
     assert dry_run.exit_code == 0, dry_run.output
     notice = "HSCTL_WIFI_PASSWORD is unset, so wifiPassword is absent from this dry run."
     assert notice in squashed(dry_run.stdout)
-    assert "wifiPassword:" not in plain(dry_run.stdout)
+    assert "wifiPassword" not in diff(dry_run.stdout)
 
     applied = runner.invoke(
         app, ["backfill", str(LISTING_ID), str(DRAFT_PATH), "--apply"], env=configured_env()
@@ -455,7 +466,7 @@ def test_a_bed_configuration_the_listing_stored_reads_back_as_stored(
     )
 
     assert sent_body(put)["listingBedTypes"] == BED_ROWS
-    assert "listingBedTypes: stored" in plain(result.stdout)
+    assert readback(result.stdout)["listingBedTypes"] == "stored"
 
 
 def test_a_bed_configuration_the_listing_already_carries_is_not_a_change(
@@ -505,7 +516,7 @@ def test_export_pushes_the_backfilled_listing_on_to_the_channel(
     assert result.exit_code == 0, result.output
     assert "Channel-facing" in plain(result.stdout)
     assert published.called
-    assert "Export to airbnb triggered" in plain(result.stdout)
+    assert toon(result.stdout)["export"].startswith("triggered to airbnb")
 
 
 def test_the_markup_warning_names_the_multipliers_that_are_actually_changing(
@@ -521,4 +532,4 @@ def test_the_markup_warning_names_the_multipliers_that_are_actually_changing(
 
     assert result.exit_code == 0, result.output
     assert "Channel markups in this change" not in plain(result.stdout)
-    assert "language: None -> 'en'" in plain(result.stdout)
+    assert diff(result.stdout)["language"] == (None, "en")

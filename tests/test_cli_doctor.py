@@ -9,7 +9,6 @@ be written that forgets to check.
 
 from __future__ import annotations
 
-import re
 import socket
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,7 +21,7 @@ from typer.testing import CliRunner, Result
 
 from hostaway_cli.cli import app
 from hostaway_cli.session import HOSTAWAY_API_BASE_URL
-from hostaway_mocks import ACCOUNT_ID, LONG_PAST, cli_env, write_token_cache
+from hostaway_mocks import ACCOUNT_ID, LONG_PAST, cli_env, toon, write_token_cache
 
 runner = CliRunner()
 
@@ -68,9 +67,7 @@ def write_config(path: Path, body: str = CONFIG) -> Path:
 
 def report(result: Result) -> dict[str, tuple[str, str]]:
     """The printed report as ``{check name: (outcome, detail)}``."""
-    lines = [line for line in result.stdout.splitlines() if line.strip()]
-    fields = [re.split(r"\s{2,}", line.strip(), maxsplit=2) for line in lines]
-    return {name: (outcome, detail) for outcome, name, detail in fields}
+    return {row["check"]: (row["outcome"], row["detail"]) for row in toon(result.stdout)["checks"]}
 
 
 def test_a_complete_environment_passes_every_check_and_sends_nothing(
@@ -371,7 +368,7 @@ def test_a_configuration_that_does_not_parse_fails_on_one_line_naming_the_key(
     outcome, detail = report(result)["configuration"]
     assert outcome == "FAIL"
     assert "markup: unknown key" in detail
-    assert len([line for line in result.stdout.splitlines() if line.strip()]) == 4
+    assert "\n" not in detail
     assert not offline.calls
 
 
@@ -389,10 +386,10 @@ def test_the_offline_guard_fails_a_test_that_reaches_the_network(
     offline.calls.clear()
 
 
-def test_the_report_is_on_stdout_and_the_verdict_names_what_failed_on_stderr(
+def test_the_verdict_closes_the_report_and_names_what_failed(
     offline: respx.MockRouter, tmp_path: Path
 ) -> None:
-    """The report can be piped or pasted; the verdict stays out of it."""
+    """One document on stdout: the checks, then the error a reader acts on."""
     cache = write_token_cache(tmp_path / "token.json", mode=0o644)
 
     result = runner.invoke(
@@ -402,8 +399,10 @@ def test_the_report_is_on_stdout_and_the_verdict_names_what_failed_on_stderr(
     )
 
     assert result.exit_code == 2, result.output
-    assert result.stderr.splitlines() == ["doctor: 2 of 4 checks failed: credentials, token cache"]
-    assert "FAIL" not in result.stderr
+    verdict = toon(result.stdout)
+    assert verdict["error"] == "2 of 4 checks failed: credentials, token cache"
+    assert verdict["code"] == "setup"
+    assert result.stderr == ""
     assert not offline.calls
 
 

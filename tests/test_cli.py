@@ -18,7 +18,7 @@ def test_help_lists_the_command_set() -> None:
     result = runner.invoke(app, ["--help"])
 
     assert result.exit_code == 0, result.output
-    assert "Commands" in result.output
+    assert re.search(r"^commands\[\d+\]\{name,description\}:$", result.output, re.MULTILINE)
     for command in (
         "version",
         "listings",
@@ -32,14 +32,14 @@ def test_help_lists_the_command_set() -> None:
         "calendar-set",
         "captions",
     ):
-        assert command in result.output
+        assert f"\n  {command}," in result.output
 
 
 def test_version_command_prints_the_package_version() -> None:
     result = runner.invoke(app, ["version"])
 
     assert result.exit_code == 0, result.output
-    assert re.search(r"^hsctl \d+\.\d+\.\d+", result.output.strip())
+    assert re.fullmatch(r"\d+\.\d+\.\d+\S*", result.output.strip())
 
 
 def test_hsctl_console_script_is_installed() -> None:

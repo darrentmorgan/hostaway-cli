@@ -28,7 +28,7 @@ on screen, not timestamps.
 > and the line saying nothing was sent. Amenities merge against what the listing already
 > has, because Hostaway replaces the whole set on every write, so this only adds.
 
-**Cue: the step 4 prompt, then the "Applied." lines**
+**Cue: the step 4 prompt, then the `outcome: applied` lines**
 > This is the beat that matters. I approve, it sends the same command with one more
 > flag, and then it reads each listing back rather than trusting the answer. Hostaway
 > can accept a write, report success and store none of it.
@@ -43,7 +43,7 @@ on screen, not timestamps.
 > moves bookings, so it is a protected field, and the apply flag on its own is refused
 > with the protected fields named and nothing sent.
 
-**Cue: the same command with `--allow-protected`, then "Applied."**
+**Cue: the same command with `--allow-protected`, then `outcome: applied`**
 > Said on purpose, with the second flag, it goes. Seventeen nights closed, minimum five,
 > and the prices untouched — this command cannot reach a price at all.
 

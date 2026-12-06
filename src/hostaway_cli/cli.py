@@ -3,6 +3,10 @@
 Every command that talks to Hostaway builds its session here, which is also
 where the surface banner is printed: one place decides what an operator is
 pointed at, so no command can quietly skip saying it (docs/adr/0004).
+
+What a command prints is an AXI document on stdout (docs/adr/0005): TOON data,
+the next commands worth running, and any refusal in the same notation. The words
+are built here; :mod:`hostaway_cli.axi` turns them into text.
 """
 
 from __future__ import annotations
@@ -10,20 +14,43 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 import typer
 import yaml
 
+from hostaway_cli import axi
+from hostaway_cli.axi import AxiCommand, AxiGroup, Refusal, cell
 from hostaway_cli.config import ConfigError, Configuration, load_config
-from hostaway_cli.credentials import Credentials, CredentialsError, load_credentials
-from hostaway_cli.doctor import Outcome, run_checks
-from hostaway_cli.errors import HostawayError, HostawayPaginationError
+from hostaway_cli.credentials import (
+    ACCOUNT_ID_ENV_VAR,
+    BASE_URL_ENV_VAR,
+    Credentials,
+    CredentialsError,
+    environment,
+    load_credentials,
+)
+from hostaway_cli.doctor import EXAMPLE_CONFIG, Check, Outcome, run_checks
+from hostaway_cli.errors import (
+    HostawayAuthError,
+    HostawayCreateError,
+    HostawayError,
+    HostawayForbiddenError,
+    HostawayNotFoundError,
+    HostawayPaginationError,
+    HostawayProtocolError,
+    HostawayRateLimitError,
+    HostawayReadbackError,
+    HostawayServerError,
+    HostawayTransportError,
+    HostawayValidationError,
+)
 from hostaway_cli.export import Channel, export_listing_to_airbnb
 from hostaway_cli.listing_payload import (
     build_backfill_payload,
@@ -32,43 +59,160 @@ from hostaway_cli.listing_payload import (
 )
 from hostaway_cli.models import MAX_PAGE_LIMIT
 from hostaway_cli.payloads import LISTING_FIELD_WIRE_NAMES
-from hostaway_cli.reservations import reservation_identities, safe_reservation
-from hostaway_cli.session import HostawaySession
-from hostaway_cli.surface import Surface
+from hostaway_cli.reservations import (
+    SAFE_RESERVATION_FIELDS,
+    reservation_identities,
+    safe_reservation,
+)
+from hostaway_cli.session import HOSTAWAY_API_BASE_URL, HostawaySession
+from hostaway_cli.surface import Surface, surface_of
 from hostaway_cli.token_cache import TokenCache, TokenCacheError
 from hostaway_cli.writes import (
     DELETES_IMAGE,
+    REDACTED,
     Change,
     Observation,
+    diff_rows,
     dropped,
     protected_fields_in,
-    render,
-    render_readback,
+    readback_rows,
     same_value,
+)
+
+T = TypeVar("T")
+
+# What hsctl is, in the one sentence the home view and the help both open with.
+DESCRIPTION = (
+    "Operate one Hostaway account safely: every write is a dry run until --apply, "
+    "a protected field needs --allow-protected as well, and every applied write is read back."
 )
 
 app = typer.Typer(
     name="hsctl",
-    no_args_is_help=True,
+    cls=AxiGroup,
+    help=DESCRIPTION,
+    invoke_without_command=True,
+    no_args_is_help=False,
     add_completion=False,
+    rich_markup_mode=None,
+    # A crash prints a traceback; the locals beside it hold the secret key.
+    pretty_exceptions_show_locals=False,
 )
 
-# Column widths for the listings table. Hostaway listing IDs are six digits, and
-# the two name columns are wide enough to read at a glance and narrow enough that
-# a row still fits an eighty-column terminal.
-ID_WIDTH = 8
-NAME_WIDTH = 34
-INTERNAL_WIDTH = 26
+# Two or three ways each command is typed, shown under its --help and in a usage
+# error. Every listing, draft and plan named here is invented. None of them carries
+# --allow-protected: hsctl never hands its reader a protected write ready to run,
+# because that flag stands for the account owner's approval (docs/adr/0001).
+EXAMPLES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "version": ("hsctl version",),
+        "doctor": ("hsctl doctor",),
+        "listings": (
+            "hsctl listings",
+            "hsctl listings --fields city,personCapacity",
+            "hsctl listings --limit 50 --offset 50",
+        ),
+        "get": (
+            "hsctl get 1001",
+            "hsctl get 1001 --fields price,cleaningFee,description",
+            "hsctl get 1001 --json > listing.json",
+        ),
+        "calendar": ("hsctl calendar 1001 --start 2027-01-08 --end 2027-01-15",),
+        "amenities": ("hsctl amenities", 'hsctl amenities --search "smoke"'),
+        "listing-amenities": ("hsctl listing-amenities 1001",),
+        "reservation-lookup": (
+            "hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31",
+            "hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31 "
+            "--listing 1001 --fields id,status,totalPrice",
+            "hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31 "
+            "--reservation-id HA-7001",
+        ),
+        "set": (
+            'hsctl set 1001 --name "Villa Saka Retreat"',
+            "hsctl set 1001 --max-guests 8 --field externalListingName=Saka --apply",
+            "hsctl set 1001 --field price=575",
+        ),
+        "create": ("hsctl create draft.yaml",),
+        "backfill": (
+            "hsctl backfill 1001",
+            "hsctl backfill 1001 draft.yaml --markups --apply",
+        ),
+        "captions": (
+            "hsctl captions 1001 captions.json",
+            "hsctl captions 1001 captions.json --apply",
+        ),
+        "calendar-set": (
+            "hsctl calendar-set 1001 --start 2027-02-01 --end 2027-02-28 --min-stay 3",
+            "hsctl calendar-set 1001 --start 2027-02-01 --end 2027-02-07 --blocked",
+        ),
+        "amenities-set": (
+            'hsctl amenities-set 1001 --add "Smoke detector"',
+            'hsctl amenities-set 1001 --add "Washing machine" --remove 11 --apply --export',
+        ),
+        "export": ("hsctl export 1001", "hsctl export 1001 --apply"),
+    }
+)
 
-# Column widths for the calendar table. A date is never shortened, the two stay
-# bounds are small numbers, and "departure" is the longest closure there is.
-DATE_WIDTH = 10
-AVAIL_WIDTH = 5
-PRICE_WIDTH = 9
-STAY_WIDTH = 3
-CLOSED_WIDTH = 9
 
-BLANK = "-"
+def _command(name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register one ``hsctl`` command, with its AXI help and its examples."""
+    return app.command(name, cls=AxiCommand, epilog="\n".join(EXAMPLES[name]))
+
+
+# How long a listing's description runs in the default ``get`` view before it is cut,
+# with its full length said and the flag that shows it whole named.
+DESCRIPTION_SHOWN = 500
+
+# The fields ``get`` shows by default: what a listing is called, where it is, how
+# many it sleeps, what it costs and whether it is on a channel. ``--fields`` and
+# ``--full`` reach every other one.
+LISTING_SUMMARY_FIELDS = (
+    "id",
+    "name",
+    "internalListingName",
+    "externalListingName",
+    "city",
+    "country",
+    "personCapacity",
+    "bedroomsNumber",
+    "bathroomsNumber",
+    "price",
+    "currencyCode",
+    "cleaningFee",
+    "minNights",
+    "maxNights",
+    "airbnbExportStatus",
+)
+
+# The columns ``listings`` prints, under Hostaway's own keys so ``--fields`` speaks
+# the same names as ``get`` and ``set --field``.
+LISTING_COLUMNS = ("id", "name", "internalListingName", "airbnbExportStatus")
+
+# The columns ``calendar`` prints for each day, under the keys a calendar day carries.
+CALENDAR_COLUMNS = (
+    "date",
+    "isAvailable",
+    "price",
+    "minimumStay",
+    "maximumStay",
+    "closedOnArrival",
+    "closedOnDeparture",
+    "note",
+)
+
+# The safe reservation fields ``reservation-lookup`` prints unless ``--fields`` names
+# others: which stay, where, when, its state and its worth. Every one of them is in
+# SAFE_RESERVATION_FIELDS, and ``--fields`` can reach nothing outside it.
+RESERVATION_COLUMNS = (
+    "id",
+    "channelReservationId",
+    "listingMapId",
+    "arrivalDate",
+    "departureDate",
+    "status",
+    "totalPrice",
+    "currencyCode",
+)
 
 # What a listing's amenity is called when the account catalog does not publish
 # it: the ID is still printed, because that is the one the operator has to ask
@@ -178,9 +322,9 @@ REPLACE_SEMANTICS_FIELDS: Mapping[str, str] = MappingProxyType(
 )
 
 # A misconfigured environment is not a mistyped command line, and neither is a
-# refusal from Hostaway, so both exit with their own message rather than click's
-# usage box. They exit differently because the operator's next move differs: fix
-# the setup, or take it up with Hostaway.
+# refusal from Hostaway, so both exit with their own code. They exit differently
+# because the operator's next move differs: fix the setup, or take it up with
+# Hostaway. A usage mistake shares the setup code, 2: in both, nothing was sent.
 SETUP_EXIT_CODE = 2
 HOSTAWAY_EXIT_CODE = 1
 
@@ -197,105 +341,328 @@ EXPORT_EXIT_CODE = 4
 # not reach a channel on a save, so the operator has to ask.
 EXPORT_HELP = "After the write lands, export the listing to Airbnb."
 
-# What each doctor outcome looks like when the terminal has colour.
-OUTCOME_COLOURS = {
-    Outcome.PASS: typer.colors.GREEN,
-    Outcome.WARN: typer.colors.YELLOW,
-    Outcome.FAIL: typer.colors.RED,
-}
+# The ``code:`` each kind of stop carries, beside its exit code. The exit code says
+# which of the five outcomes it was; the code says which failure within it, so a
+# caller can branch on the one word rather than parse the sentence.
+SETUP_CODE = "setup"
+PROTECTED_CODE = "protected"
+DROPPED_CODE = "dropped"
+SENT_UNVERIFIED_CODE = "sent_unverified"
+EXPORT_FAILED_CODE = "export_failed"
+PROTOCOL_CODE = "protocol"
+
+# The create failures after which a listing may exist: the request may have landed
+# (``create_ambiguous``), or Hostaway answered success without an ID to prove which
+# listing it made (``create_no_positive_id``). Every other create code is a refusal.
+CREATE_MAY_EXIST = frozenset({"create_ambiguous", "create_no_positive_id"})
+
+# Each typed refusal from Hostaway, the code it carries and the one next step that
+# answers it. A subclass sits before its parent: the first match wins.
+HOSTAWAY_FAILURES: tuple[tuple[type[HostawayError], str, str], ...] = (
+    (
+        HostawayAuthError,
+        "auth",
+        "Check that HOSTAWAY_ACCOUNT_ID and HOSTAWAY_SECRET_KEY belong to one account, "
+        "then run `hsctl doctor`",
+    ),
+    (
+        HostawayForbiddenError,
+        "forbidden",
+        "Hostaway refused this account that request: check the API key's permissions",
+    ),
+    (
+        HostawayNotFoundError,
+        "not_found",
+        "Run `hsctl listings` to see the listing IDs this account carries",
+    ),
+    (HostawayValidationError, "rejected", "Change the values Hostaway refused, then re-run"),
+    (HostawayRateLimitError, "rate_limited", "Wait a minute, then re-run the same command"),
+    (HostawayServerError, "hostaway_down", "Hostaway is failing; re-run the same command later"),
+    (
+        HostawayTransportError,
+        "unreachable",
+        "Check the network and HOSTAWAY_API_BASE_URL, then run `hsctl doctor`",
+    ),
+)
+
+# The outcome lines a write ends on, word for word, so every command says them alike.
+DRY_RUN = "dry run - nothing sent"
+DELETED = "(deleted - the plan omits this photo)"
+NO_CHANGE = "no change - nothing to send"
+APPLIED = "applied"
+RERUN_WITH_APPLY = "Re-run the same command with --apply to send it"
+
+
+def _print_version(value: bool) -> None:
+    """Answer ``-v``, ``-V`` or ``--version`` with the bare version, and nothing else."""
+    if value:
+        typer.echo(package_version("hostaway-cli"))
+        raise typer.Exit()
 
 
 @app.callback()
-def main() -> None:
+def main(
+    ctx: typer.Context,
+    show_version: bool = typer.Option(
+        False,
+        "--version",
+        "-v",
+        "-V",
+        is_eager=True,
+        callback=_print_version,
+        help="Print the installed version and exit.",
+    ),
+) -> None:
     """Operate one Hostaway account safely: every write is a dry run until applied."""
+    if ctx.invoked_subcommand is None:
+        _home(ctx)
 
 
-@app.command()
+def _home(ctx: typer.Context) -> None:
+    """What ``hsctl`` with no command shows: where it is pointed and whether it is ready.
+
+    Read from the environment and the configuration alone, like doctor: a bare
+    ``hsctl`` is how an agent finds its bearings, and it should not cost a request
+    to a production account to do so (docs/adr/0005).
+    """
+    checks = run_checks()
+    env = environment()
+    base_url = env.get(BASE_URL_ENV_VAR) or HOSTAWAY_API_BASE_URL
+    data: dict[str, Any] = {
+        "bin": _executable(),
+        "description": DESCRIPTION,
+        "surface": str(surface_of(base_url)),
+        "account": env.get(ACCOUNT_ID_ENV_VAR) or f"unknown - {ACCOUNT_ID_ENV_VAR} is not set",
+        "base_url": base_url,
+        "setup": _tally(checks),
+        "commands": list(ctx.command.commands) if isinstance(ctx.command, AxiGroup) else [],
+    }
+    hints = []
+    if any(check.outcome is not Outcome.PASS for check in checks):
+        hints.append("Run `hsctl doctor` to see what each setup check found and how to fix it")
+    hints += [
+        "Run `hsctl listings` to see the account's listings",
+        "Run `hsctl <command> --help` for one command's flags and examples",
+    ]
+    axi.emit(data, hints=hints)
+
+
+def _executable() -> str:
+    """The path this hsctl runs from, with the home directory written as ``~``."""
+    path = Path(sys.argv[0]).resolve()
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _tally(checks: Sequence[Check]) -> str:
+    """``3 pass, 1 warn, 0 fail``: the setup in one line."""
+    return ", ".join(
+        f"{sum(check.outcome is outcome for check in checks)} {outcome.value.lower()}"
+        for outcome in Outcome
+    )
+
+
+@_command("version")
 def version() -> None:
     """Print the installed hsctl version."""
-    typer.echo(f"hsctl {package_version('hostaway-cli')}")
+    typer.echo(package_version("hostaway-cli"))
 
 
-@app.command()
+@_command("doctor")
 def doctor() -> None:
-    """Check the environment and configuration offline; call Hostaway not at all."""
+    """Check the environment and configuration offline; call Hostaway not at all.
+
+    Every check reports, whatever the ones before it found. A FAIL is something wrong
+    and exits 2; a WARN is something optional that is absent and does not.
+    """
     checks = run_checks()
-    for check in checks:
-        typer.secho(check.line(), fg=OUTCOME_COLOURS[check.outcome])
+    axi.emit(
+        {
+            "checks": [
+                {"check": check.name, "outcome": check.outcome.value, "detail": check.summary}
+                for check in checks
+            ],
+            "summary": _tally(checks),
+        }
+    )
+    fixes = [check.fix for check in checks if check.outcome is not Outcome.PASS and check.fix]
     failed = [check.name for check in checks if check.outcome is Outcome.FAIL]
     if failed:
-        typer.secho(
-            f"doctor: {len(failed)} of {len(checks)} checks failed: {', '.join(failed)}",
-            fg=typer.colors.RED,
-            err=True,
+        axi.fail(
+            f"{len(failed)} of {len(checks)} checks failed: {', '.join(failed)}",
+            code=SETUP_CODE,
+            exit_code=SETUP_EXIT_CODE,
+            hints=fixes,
         )
-        raise typer.Exit(code=SETUP_EXIT_CODE)
+    axi.emit({}, hints=fixes)
 
 
-@app.command()
+@_command("listings")
 def listings(
     limit: int = typer.Option(200, "--limit", help="Most listings to fetch in one page."),
+    offset: int = typer.Option(0, "--offset", help="Listings to skip first, for the next page."),
+    fields: str = typer.Option(
+        "",
+        "--fields",
+        help="More columns, as Hostaway field keys separated by commas, such as city,price.",
+    ),
 ) -> None:
     """List the account's listings: ID, name, internal name and channel status."""
+    extra = _field_list(fields, option="--fields")
+    if secrets := sorted(SECRET_FIELDS & set(extra)):
+        raise Refusal(
+            f"{', '.join(secrets)} {'is a secret' if len(secrets) == 1 else 'are secrets'}, "
+            "and a listings table would print it for every listing at once.",
+            hints=[f"Run `hsctl get <id> --fields {secrets[0]}` to read it for one listing"],
+        )
 
     async def run(session: HostawaySession) -> None:
-        page, total = await session.list_listings(limit=limit, offset=0)
-        typer.echo(_total_line(total, shown=len(page), noun="listings"))
-        typer.echo(_row("ID", "NAME", "INTERNAL", "CHANNEL"))
-        for listing in page:
-            typer.echo(
-                _row(
-                    # An ID is never shortened: a truncated one names another listing.
-                    _cell(listing.get("id"), None),
-                    _cell(listing.get("name"), NAME_WIDTH),
-                    _cell(listing.get("internalListingName"), INTERNAL_WIDTH),
-                    _cell(listing.get("airbnbExportStatus"), None),
-                )
+        page, total = await session.list_listings(limit=limit, offset=offset)
+        if not page:
+            where = f" from offset {offset}" if offset else ""
+            axi.emit(
+                {"listings": f"0 listings{where} on account {session.account_id}"},
+                hints=["Run `hsctl create <draft.yaml>` to add one"] if not offset else [],
             )
+            return
+        if absent := [key for key in extra if not any(key in listing for listing in page)]:
+            raise Refusal(
+                f"No listing on this page carries {', '.join(absent)}.",
+                hints=["Run `hsctl get <id> --full` to see the field keys one listing carries"],
+            )
+        columns = [*LISTING_COLUMNS, *(key for key in extra if key not in LISTING_COLUMNS)]
+        hints = ["Run `hsctl get <id>` for one listing"]
+        if offset + len(page) < total:
+            hints.append(
+                f"Run `hsctl listings --offset {offset + len(page)} --limit {limit}"
+                + (f" --fields {','.join(extra)}" if extra else "")
+                + "` "
+                f"for the next {min(limit, total - offset - len(page))} "
+                f"of {total - offset - len(page)} more"
+            )
+        axi.emit(
+            {
+                "count": _count(len(page), total, offset=offset),
+                "listings": [
+                    {column: cell(listing.get(column)) for column in columns} for listing in page
+                ],
+            },
+            hints=hints,
+        )
 
     _with_session(run)
 
 
-@app.command()
-def get(listing_id: int = typer.Argument(..., help="Hostaway listing ID.")) -> None:
-    """Print one listing in full, as JSON."""
+@_command("get")
+def get(
+    listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
+    fields: str = typer.Option(
+        "", "--fields", help="Only these fields, as Hostaway field keys separated by commas."
+    ),
+    full: bool = typer.Option(False, "--full", help="Every field, nothing shortened."),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print JSON instead of TOON; every field unless --fields."
+    ),
+) -> None:
+    """Show one listing: its key fields by default, every field with --full.
+
+    The default view is the fields an operator reads first, the counts of its
+    amenities and photos, and the description cut at 500 characters with its full
+    length said. ``--fields`` picks exact fields, whole; ``--full`` shows all of them;
+    ``--json`` prints the listing as JSON for a file or another program.
+    """
+    selected = _field_list(fields, option="--fields")
+    if selected and full:
+        raise Refusal(
+            "--fields and --full ask for different views; give one of them.",
+            hints=[f"Run `hsctl get {listing_id} --full` for every field"],
+        )
 
     async def run(session: HostawaySession) -> None:
         listing = await session.get_listing(listing_id)
-        typer.echo(json.dumps(listing, indent=2, ensure_ascii=False))
+        if absent := [key for key in selected if key not in listing]:
+            raise Refusal(
+                f"Listing {listing_id} carries no field named {', '.join(absent)}.",
+                hints=[f"Run `hsctl get {listing_id} --full` to see all {len(listing)} fields"],
+            )
+        chosen = {key: listing[key] for key in selected} if selected else listing
+        if as_json:
+            typer.echo(json.dumps(chosen, indent=2, ensure_ascii=False))
+        elif selected or full:
+            axi.emit(chosen)
+        else:
+            _listing_summary(listing_id, listing)
 
     _with_session(run)
 
 
-@app.command()
+def _listing_summary(listing_id: int, listing: Mapping[str, Any]) -> None:
+    """The default ``get`` view: the key fields, two counts, and a cut description."""
+    data: dict[str, Any] = {key: cell(listing.get(key)) for key in LISTING_SUMMARY_FIELDS}
+    data["amenities"] = (
+        len(_listing_amenity_ids(listing)) if "listingAmenities" in listing else None
+    )
+    images = listing.get("listingImages")
+    data["photos"] = len(images) if isinstance(images, list) else None
+    hints = [
+        f"Run `hsctl get {listing_id} --full` for all {len(listing)} fields, "
+        "or --fields <a,b> for some"
+    ]
+    description = listing.get("description")
+    if isinstance(description, str) and description:
+        if len(description) > DESCRIPTION_SHOWN:
+            data["description"] = description[:DESCRIPTION_SHOWN] + "..."
+            data["description_length"] = len(description)
+            hints.insert(
+                0,
+                f"Run `hsctl get {listing_id} --fields description` for the whole "
+                f"{len(description)}-character description",
+            )
+        else:
+            data["description"] = description
+    axi.emit(data, hints=hints)
+
+
+@_command("calendar")
 def calendar(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     start: str = typer.Option(..., "--start", help="First date to show, YYYY-MM-DD."),
     end: str = typer.Option(..., "--end", help="Last date to show, YYYY-MM-DD."),
 ) -> None:
     """Show a listing's calendar days across an inclusive date range."""
+    _checked_range(start, end)
 
     async def run(session: HostawaySession) -> None:
         days = await session.get_listing_availability(listing_id, start, end)
-        typer.echo(f"{len(days)} days {start}..{end}")
-        typer.echo(_calendar_row("DATE", "AVAIL", "PRICE", "MIN", "MAX", "CLOSED", "NOTE"))
-        for day in days:
-            typer.echo(
-                _calendar_row(
-                    _cell(day.get("date"), None),
-                    _flag(day.get("isAvailable")),
-                    _cell(day.get("price"), None),
-                    _cell(day.get("minimumStay"), None),
-                    _cell(day.get("maximumStay"), None),
-                    _closures(day),
-                    _cell(day.get("note"), None),
-                )
-            )
+        if not days:
+            axi.emit({"days": f"0 calendar days for listing {listing_id} from {start} to {end}"})
+            return
+        open_days = sum(_is_set(day.get("isAvailable")) for day in days)
+        closed_days = sum(_is_unset(day.get("isAvailable")) for day in days)
+        summary = f"{_plural(len(days), 'day')}, {open_days} available, {closed_days} blocked"
+        if unknown := len(days) - open_days - closed_days:
+            summary += f", {unknown} unreadable"
+        axi.emit(
+            {
+                "listing": listing_id,
+                "range": f"{start}..{end}",
+                "summary": summary,
+                "days": [
+                    {column: cell(day.get(column)) for column in CALENDAR_COLUMNS} for day in days
+                ],
+            },
+            hints=[
+                f"Run `hsctl calendar-set {listing_id} --start <date> --end <date> "
+                "--min-stay <nights>` to change the stay rules"
+            ],
+        )
 
     _with_session(run)
 
 
-@app.command()
+@_command("amenities")
 def amenities(
     search: str = typer.Option("", "--search", help="Only amenities whose name contains this."),
 ) -> None:
@@ -305,15 +672,26 @@ def amenities(
         catalog = await session.get_amenities()
         term = search.casefold()
         rows = [row for row in catalog if term in str(row.get("name", "")).casefold()]
-        typer.echo(_total_line(len(catalog), shown=len(rows), noun="amenities"))
-        typer.echo(_amenity_row("ID", "NAME"))
-        for row in rows:
-            typer.echo(_amenity_row(_cell(row.get("id"), None), _cell(row.get("name"), None)))
+        matching = f' match "{search}"' if search else ""
+        if not rows:
+            axi.emit(
+                {"amenities": f"0 of {len(catalog)}{matching}"},
+                hints=[f"Run `hsctl amenities` to list all {len(catalog)}"] if search else [],
+            )
+            return
+        count: int | str = f"{len(rows)} of {len(catalog)}{matching}" if search else len(rows)
+        axi.emit(
+            {
+                "count": count,
+                "amenities": [{"id": row.get("id"), "name": row.get("name")} for row in rows],
+            },
+            hints=['Run `hsctl amenities-set <listing_id> --add "<name>"` to add one to a listing'],
+        )
 
     _with_session(run)
 
 
-@app.command("listing-amenities")
+@_command("listing-amenities")
 def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listing ID.")) -> None:
     """Show one listing's current amenities, resolved to their catalog names."""
 
@@ -323,15 +701,29 @@ def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listi
         names = {row["id"]: row["name"] for row in catalog}
         listing = await session.get_listing(listing_id)
         amenity_ids = _listing_amenity_ids(listing)
-        typer.echo(f"{len(amenity_ids)} amenities on listing {listing_id}")
-        typer.echo(_amenity_row("ID", "NAME"))
-        for amenity_id in amenity_ids:
-            typer.echo(_amenity_row(str(amenity_id), str(names.get(amenity_id, UNNAMED))))
+        hints = [
+            f'Run `hsctl amenities-set {listing_id} --add "<name>"` or '
+            "`--remove <id>` to change the set"
+        ]
+        if not amenity_ids:
+            axi.emit({"amenities": f"0 on listing {listing_id}"}, hints=hints)
+            return
+        axi.emit(
+            {
+                "listing": listing_id,
+                "count": len(amenity_ids),
+                "amenities": [
+                    {"id": amenity_id, "name": str(names.get(amenity_id, UNNAMED))}
+                    for amenity_id in amenity_ids
+                ],
+            },
+            hints=hints,
+        )
 
     _with_session(run)
 
 
-@app.command("reservation-lookup")
+@_command("reservation-lookup")
 def reservation_lookup(
     departure_start: str = typer.Option(
         ..., "--departure-start", help="First check-out date to include, YYYY-MM-DD."
@@ -347,12 +739,32 @@ def reservation_lookup(
         "--reservation-id",
         help="Only this reservation, by Hostaway or channel ID; repeatable.",
     ),
+    fields: str = typer.Option(
+        "",
+        "--fields",
+        help="Columns to print, from the safe reservation fields, separated by commas.",
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print JSON instead of TOON; every safe field unless --fields."
+    ),
 ) -> None:
-    """Find reservations by check-out window and print only the safe fields."""
+    """Find reservations by check-out window and print only the safe fields.
+
+    Guest name, email, phone and address are never printed, whatever is asked for:
+    ``--fields`` chooses among the safe fields and nothing else.
+    """
     _checked_window(departure_start, departure_end)
     requested = list(dict.fromkeys(reservation_ids))
     if len(requested) > MAX_RESERVATION_IDS:
-        raise typer.BadParameter(f"Name at most {MAX_RESERVATION_IDS} reservations in one lookup.")
+        raise Refusal(f"Name at most {MAX_RESERVATION_IDS} reservations in one lookup.")
+    columns = _field_list(fields, option="--fields")
+    if unsafe := [key for key in columns if key not in SAFE_RESERVATION_FIELDS]:
+        raise Refusal(
+            f"{', '.join(unsafe)} {'is' if len(unsafe) == 1 else 'are'} not among the safe "
+            "reservation fields, so hsctl will not print "
+            f"{'it' if len(unsafe) == 1 else 'them'}. Guest details are never printed.",
+            hints=[f"safe reservation fields: {', '.join(SAFE_RESERVATION_FIELDS)}"],
+        )
 
     async def run(session: HostawaySession) -> None:
         found = await _reservations_in_window(
@@ -362,15 +774,49 @@ def reservation_lookup(
             departure_end=departure_end,
             wanted=set(requested),
         )
-        typer.echo(
-            json.dumps(
-                [safe_reservation(b) for b in _selected(found, requested)],
-                indent=2,
-                ensure_ascii=False,
+        safe_rows = [safe_reservation(b) for b in _selected(found, requested)]
+        if as_json:
+            projected = (
+                [{key: row[key] for key in columns} for row in safe_rows] if columns else safe_rows
             )
+            typer.echo(json.dumps(projected, indent=2, ensure_ascii=False))
+            return
+        where = f" on listing {listing_id}" if listing_id is not None else ""
+        if not safe_rows:
+            axi.emit({"reservations": f"0 checking out {departure_start}..{departure_end}{where}"})
+            return
+        shown = columns or list(RESERVATION_COLUMNS)
+        axi.emit(
+            {
+                "count": len(safe_rows),
+                "window": f"{departure_start}..{departure_end}{where}",
+                "reservations": [{key: cell(row.get(key)) for key in shown} for row in safe_rows],
+                "totals": _reservation_totals(safe_rows),
+            }
         )
 
     _with_session(run)
+
+
+def _reservation_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What the reservations are worth, summed per currency, so nobody adds them up.
+
+    A reservation whose price is not a number is counted under its currency and left
+    out of the sum, and the row says how many were summed: a total that quietly
+    skipped one would reconcile against the wrong number.
+    """
+    totals: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        currency = str(row.get("currencyCode") or row.get("currency") or "unknown")
+        entry = totals.setdefault(
+            currency, {"currency": currency, "reservations": 0, "priced": 0, "totalPrice": 0.0}
+        )
+        entry["reservations"] += 1
+        price = row.get("totalPrice")
+        if isinstance(price, int | float) and not isinstance(price, bool):
+            entry["priced"] += 1
+            entry["totalPrice"] = round(entry["totalPrice"] + price, 2)
+    return list(totals.values())
 
 
 async def _reservations_in_window(
@@ -407,9 +853,12 @@ async def _reservations_in_window(
             break
         offset += len(page)
     else:
-        raise typer.BadParameter(
+        raise Refusal(
             f"More than {MAX_RESERVATION_PAGES * RESERVATION_PAGE_SIZE} reservations "
-            "check out in that window. Narrow it and look again."
+            "check out in that window. Narrow it and look again.",
+            hints=[
+                "Re-run with a narrower --departure-start/--departure-end, or add --listing <id>"
+            ],
         )
     return found
 
@@ -429,27 +878,70 @@ def _selected(found: list[dict[str, Any]], requested: list[str]) -> list[dict[st
             by_identity.setdefault(identity, booking)
     missing = [identity for identity in requested if identity not in by_identity]
     if missing:
-        raise typer.BadParameter(
-            "No reservation checking out in that window is " + ", ".join(missing) + "."
+        raise Refusal(
+            "No reservation checking out in that window is " + ", ".join(missing) + ".",
+            hints=[
+                "Re-run without --reservation-id to see what does check out in the window, "
+                "or widen the window"
+            ],
         )
     return [by_identity[identity] for identity in requested]
 
 
 def _checked_window(start: str, end: str) -> None:
     """Refuse a check-out window that cannot bound a search, before anything is sent."""
+    first, last = _checked_range(start, end, what="departure window")
+    if (last - first).days > MAX_WINDOW_DAYS:
+        raise Refusal(f"The departure window must be no wider than {MAX_WINDOW_DAYS} days.")
+
+
+def _checked_range(start: str, end: str, *, what: str = "date range") -> tuple[date, date]:
+    """Two ISO dates in order, or a refusal before any request is built."""
     try:
         first, last = date.fromisoformat(start), date.fromisoformat(end)
     except ValueError as error:
-        raise typer.BadParameter("Departure bounds must be ISO dates (YYYY-MM-DD).") from error
+        raise Refusal(
+            f"The {what} needs ISO dates (YYYY-MM-DD); got {start!r} and {end!r}."
+        ) from error
     if last < first:
-        raise typer.BadParameter("The departure window must end on or after it starts.")
-    if (last - first).days > MAX_WINDOW_DAYS:
-        raise typer.BadParameter(
-            f"The departure window must be no wider than {MAX_WINDOW_DAYS} days."
-        )
+        raise Refusal(f"The {what} must end on or after it starts.")
+    return first, last
 
 
-@app.command("set")
+def _field_list(text: str, *, option: str) -> list[str]:
+    """``a,b,c`` as field keys, in order, once each; a blank entry is refused."""
+    if not text:
+        return []
+    keys = [key.strip() for key in text.split(",")]
+    if not all(keys):
+        raise Refusal(f"{option} wants keys separated by commas, got {text!r}.")
+    return list(dict.fromkeys(keys))
+
+
+def _count(shown: int, total: int, *, offset: int = 0) -> int | str:
+    """How many rows are printed, and out of how many when that differs.
+
+    Counts what is on the page first, because that is the one number this command
+    can prove. The account total is Hostaway's, and a session that could not read
+    it reports zero, which must never be mistaken for an empty account.
+    """
+    if offset + shown < total or (offset and total > shown):
+        start = f", from offset {offset}" if offset else ""
+        return f"{shown} of {total} total{start}"
+    return shown
+
+
+def _is_set(flag: Any) -> bool:
+    """Hostaway's 0/1 flag reads as on."""
+    return flag is True or flag == 1
+
+
+def _is_unset(flag: Any) -> bool:
+    """Hostaway's 0/1 flag reads as off. Neither for anything else: unreadable is not off."""
+    return flag is False or (flag == 0 and not isinstance(flag, str))
+
+
+@_command("set")
 def set_fields(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     name: str = typer.Option(None, "--name", help="Listing name."),
@@ -510,25 +1002,34 @@ def set_fields(
     raw = _parse_fields(field)
     for key, owner in REPLACE_SEMANTICS_FIELDS.items():
         if key in raw:
-            raise typer.BadParameter(
-                f"{key} replaces the whole set — a value here deletes the rest ({owner})."
+            raise Refusal(
+                f"{key} replaces the whole set - a value here deletes the rest ({owner})."
             )
     if secrets := sorted(SECRET_FIELDS & set(raw)):
-        raise typer.BadParameter(
-            f"{', '.join(secrets)} must not be passed on the command line — "
-            f"set {DOOR_CODE_ENV} and pass --door-code."
+        routes = {
+            "doorSecurityCode": f"Export {DOOR_CODE_ENV}, then re-run with --door-code",
+            "wifiPassword": (
+                f"Export {WIFI_PASSWORD_ENV}, then run `hsctl backfill <listing_id> <draft.yaml>` "
+                "with a draft naming the wifi network"
+            ),
+        }
+        raise Refusal(
+            f"{', '.join(secrets)} must not be passed on the command line, where shell "
+            "history keeps it.",
+            hints=[routes[secret] for secret in secrets],
         )
     if door_code:
         secret = os.environ.get(DOOR_CODE_ENV, "")
         if not secret.strip():
-            raise typer.BadParameter(f"--door-code needs {DOOR_CODE_ENV} set to a non-blank value.")
+            raise Refusal(
+                f"--door-code needs {DOOR_CODE_ENV} set to a non-blank value.",
+                hints=[f"Export {DOOR_CODE_ENV} in the environment, then re-run"],
+            )
         raw["doorSecurityCode"] = secret
     if twice := sorted({LISTING_FIELD_WIRE_NAMES[key] for key in named} & set(raw)):
-        raise typer.BadParameter(
-            f"Named twice, once as an option and once as --field: {', '.join(twice)}."
-        )
+        raise Refusal(f"Named twice, once as an option and once as --field: {', '.join(twice)}.")
     if not named and not raw:
-        raise typer.BadParameter("Name at least one field to set.")
+        raise Refusal("Name at least one field to set.")
 
     async def run(session: HostawaySession) -> None:
         current = await session.get_listing(listing_id)
@@ -544,23 +1045,26 @@ def set_fields(
             Change(field=key, before=current.get(key), after=value, secret=key in SECRET_FIELDS)
             for key, value in raw.items()
         ]
-        typer.echo(f"Listing {listing_id} — changing {_plural(len(changes), 'field')}:")
-        for line in render(changes):
-            typer.echo(line)
-        _export_intent_notice(listing_id, export=export)
+        axi.emit(
+            _about(session, listing_id) | _diff(changes),
+            notices=_export_intent(listing_id, export=export),
+        )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         await session.update_listing(
             listing_id, fields={change.field: change.after for change in changes}
         )
-        read_back = await session.get_listing(listing_id)
-        _report_readback([(change, read_back.get(change.field)) for change in changes])
-        await _maybe_export(session, listing_id, export=export)
+        read_back = await _read_back(session.get_listing(listing_id), listing_id=listing_id)
+        _verify(
+            [(change, read_back.get(change.field)) for change in changes],
+            check=f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}",
+        )
+        await _after_write(session, listing_id, export=export)
 
     _with_session(run)
 
 
-@app.command()
+@_command("create")
 def create(
     draft_path: Path = typer.Argument(..., exists=True, readable=True, help="Listing draft YAML."),
     apply: bool = typer.Option(False, "--apply", help="Send the change (default: dry run)."),
@@ -572,8 +1076,8 @@ def create(
 
     The draft is the property's own facts; the house defaults come from the
     configuration and fill only what the draft does not say (docs/adr/0002). The
-    catalog names in the draft — its property type, bed types, amenities and the
-    custom field carrying the map link — are resolved against this account's own
+    catalog names in the draft - its property type, bed types, amenities and the
+    custom field carrying the map link - are resolved against this account's own
     catalogs, because an ID means nothing outside the account that published it.
 
     The whole payload is printed before anything is sent, and an applied create is
@@ -617,41 +1121,55 @@ def create(
                 map_link_custom_field_id=map_link_custom_field_id,
             )
         except ValueError as error:
-            # The builder refuses a draft it cannot map rather than guessing — a bed
+            # The builder refuses a draft it cannot map rather than guessing - a bed
             # with no room, a check-in time that is not an hour. An operator writes
             # drafts by hand, so that refusal is theirs to read, not a traceback.
-            raise typer.BadParameter(f"{draft_path}: {error}") from error
+            raise Refusal(f"{draft_path}: {error}") from error
         except (AttributeError, TypeError) as error:
             # A shape DRAFT_SHAPES does not name yet, met one layer down: a value
             # inside a mapping that is itself the wrong kind of thing. Still the
             # operator's to read. The named refusals above are where a shape belongs.
-            raise typer.BadParameter(
+            raise Refusal(
                 f"{draft_path} is not a shape a listing can be built from: {error}"
             ) from error
         await _refuse_duplicate_name(session, str(draft["title"]))
         changes = [Change(field=key, before=None, after=value) for key, value in payload.items()]
-        typer.echo(f"New listing from {draft_path} — {_plural(len(payload), 'field')}:")
-        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
-        if missing := missing_for_complete(payload):
-            raise typer.BadParameter(
+        missing = missing_for_complete(payload)
+        shown = _about(session, "new") | {
+            "draft": str(draft_path),
+            "fields": len(payload),
+            "payload": {
+                key: REDACTED if key in SECRET_FIELDS and value not in (None, "") else value
+                for key, value in payload.items()
+            },
+        }
+        if not missing:
+            shown["complete"] = "every field Hostaway needs to activate the listing is set"
+        axi.emit(shown | _protected(changes))
+        if missing:
+            raise Refusal(
                 f"Hostaway cannot activate a listing without {', '.join(missing)}; "
-                f"the draft leaves {_plural(len(missing), 'field')} unset."
+                f"the draft leaves {_plural(len(missing), 'field')} unset.",
+                hints=[f"Give {draft_path} the values behind {', '.join(missing)}, then re-run"],
             )
-        typer.echo("Completeness: every field Hostaway needs to activate the listing is set.")
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         body = await session.create_listing(payload)
         listing_id = int(body["result"]["id"])
-        typer.secho(f"Created listing {listing_id}.", fg=typer.colors.GREEN, bold=True)
-        read_back = await session.get_listing(listing_id)
-        _report_readback(
-            [(change, _as_sent(change.after, read_back.get(change.field))) for change in changes]
+        # Said the moment Hostaway answers: a create cannot be retried, so the new ID
+        # has to be on the screen even if everything after it fails.
+        axi.emit({"created": listing_id})
+        read_back = await _read_back(session.get_listing(listing_id), listing_id=listing_id)
+        _verify(
+            [(change, _as_sent(change.after, read_back.get(change.field))) for change in changes],
+            check=f"hsctl get {listing_id} --full",
         )
+        axi.emit({}, hints=[f"Run `hsctl get {listing_id}` to read the new listing"])
 
     _with_session(run)
 
 
-@app.command()
+@_command("backfill")
 def backfill(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     draft_path: Path = typer.Argument(
@@ -683,12 +1201,12 @@ def backfill(
     default is a convention and an operator's edit is a decision. ``--force`` writes
     those over the top.
 
-    A draft adds the property's own facts the create path never sent — its headline,
+    A draft adds the property's own facts the create path never sent - its headline,
     floor area, wifi network and bed configuration. Without one the backfill is the
     configuration alone, which is what ``hsctl backfill <id>`` means.
 
-    ``--markups`` adds the configured channel multipliers. They are ordinary fields —
-    a markup multiplies an amount rather than being one (docs/adr/0001) — so they need
+    ``--markups`` adds the configured channel multipliers. They are ordinary fields -
+    a markup multiplies an amount rather than being one (docs/adr/0001) - so they need
     no second flag, and they are off by default because a multiplier that rides along
     with a content backfill is not one the operator chose.
     """
@@ -697,7 +1215,6 @@ def backfill(
     wifi_password = _wifi_password(draft, apply=apply)
 
     async def run(session: HostawaySession) -> None:
-        _wifi_notice(draft, wifi_password)
         bed_types = await _bed_type_ids(session, draft)
         try:
             payload = build_backfill_payload(
@@ -708,50 +1225,50 @@ def backfill(
                 markups=markups,
             )
         except ValueError as error:
-            # Only a draft can make the builder refuse — a bed with no room, a
-            # check-in time that is not an hour — so the path is always known here.
-            raise typer.BadParameter(f"{draft_path}: {error}") from error
+            # Only a draft can make the builder refuse - a bed with no room, a
+            # check-in time that is not an hour - so the path is always known here.
+            raise Refusal(f"{draft_path}: {error}") from error
         current = await session.get_listing(listing_id)
         changes, held = _backfill_plan(payload, current, config, force=force)
-        if changes:
-            typer.echo(f"Listing {listing_id} — backfilling {_plural(len(changes), 'field')}:")
-        else:
-            typer.echo(f"Listing {listing_id} — nothing to backfill.")
-        for line in render(changes):
-            typer.echo(line)
+        notices = _wifi_notice(draft, wifi_password)
         if held:
-            typer.echo(f"  Left alone (already set; --force overwrites): {', '.join(held)}")
-        # An empty write is not a no-op on the wire: Hostaway is asked nothing, so it
-        # is not asked at all. Ending here also keeps --apply honest — there is no
-        # read-back to report on a write that was never made.
-        if not changes:
-            return
+            notices.append(
+                f"Left alone, because the listing already sets them: {', '.join(held)}. "
+                "--force writes the configured values over them"
+            )
         # Asked for and actually changing: a multiplier the listing already carries
         # is nothing to warn about, and a warning that fires anyway is one an
         # operator learns to scroll past.
         if quoted := sorted(set(config.markups.wire_fields()) & {c.field for c in changes}):
-            typer.secho(
+            notices.append(
                 f"Channel markups in this change: {', '.join(quoted)}. A markup is what "
-                "a guest is quoted on that channel — read the multipliers above.",
-                fg=typer.colors.YELLOW,
-                bold=True,
+                "a guest is quoted on that channel - read the multipliers above"
             )
-        _export_intent_notice(listing_id, export=export)
+        if changes:
+            notices += _export_intent(listing_id, export=export)
+        axi.emit(_about(session, listing_id) | _diff(changes), notices=notices)
+        # An empty write is not a no-op on the wire: Hostaway is asked nothing, so it
+        # is not asked at all. Ending here also keeps --apply honest - there is no
+        # read-back to report on a write that was never made.
+        if not changes:
+            axi.emit({"outcome": NO_CHANGE})
+            return
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         await session.update_listing(
             listing_id, fields={change.field: change.after for change in changes}
         )
-        read_back = await session.get_listing(listing_id)
-        _report_readback(
-            [(change, _as_sent(change.after, read_back.get(change.field))) for change in changes]
+        read_back = await _read_back(session.get_listing(listing_id), listing_id=listing_id)
+        _verify(
+            [(change, _as_sent(change.after, read_back.get(change.field))) for change in changes],
+            check=f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}",
         )
-        await _maybe_export(session, listing_id, export=export)
+        await _after_write(session, listing_id, export=export)
 
     _with_session(run)
 
 
-@app.command()
+@_command("captions")
 def captions(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     plan_path: Path = typer.Argument(
@@ -766,8 +1283,8 @@ def captions(
     """Set per-photo captions from a plan file. Dry run unless --apply.
 
     One caption goes to all four fields Hostaway exposes: the channels have no reason
-    to diverge. ``listingImages`` is replace-semantics — the array sent becomes the
-    whole photo set — so the command rebuilds the full array from the live listing.
+    to diverge. ``listingImages`` is replace-semantics - the array sent becomes the
+    whole photo set - so the command rebuilds the full array from the live listing.
     A plan that omits a live photo is asking for that photo to be deleted, which is a
     protected change and needs --allow-protected as well as --apply. A caption is text
     a guest reads on the channel, and a save does not send it: ``--export`` does.
@@ -777,8 +1294,9 @@ def captions(
     async def run(session: HostawaySession) -> None:
         live = sorted(await session.get_listing_photos(listing_id), key=_sort_order)
         if unknown := sorted(set(wanted) - {int(image["id"]) for image in live}):
-            raise typer.BadParameter(
-                f"Plan names photo ids listing {listing_id} does not carry: {unknown}"
+            raise Refusal(
+                f"Plan names photo ids listing {listing_id} does not carry: {unknown}",
+                hints=[f"Run `hsctl get {listing_id} --fields listingImages` for its photo ids"],
             )
         kept = [image for image in live if int(image["id"]) in wanted]
         rows = [
@@ -817,41 +1335,48 @@ def captions(
             if int(image["id"]) not in wanted
         ]
         changes = [change for change, _ in planned]
-        moving = [change for change in changes if change.before != change.after]
-        typer.echo(f"Listing {listing_id} — {len(moving)} of {len(live)} photos change:")
-        for change in moving:
-            after = (
-                "DELETED — the plan omits this photo"
-                if change.after is None
-                else repr(change.after["caption"])
-            )
-            typer.echo(f"  {change.name}: {change.before['caption']!r} -> {after}")
+        moving = [
+            (change, image_id) for change, image_id in planned if change.before != change.after
+        ]
+        shown = _about(session, listing_id) | {"photos": f"{len(moving)} of {len(live)} change"}
+        if moving:
+            shown["changes"] = [
+                {
+                    "photo": change.name,
+                    "id": image_id,
+                    "before": change.before["caption"],
+                    "after": DELETED if change.after is None else change.after["caption"],
+                }
+                for change, image_id in moving
+            ]
         if not moving:
-            typer.secho("No change — nothing to send.", fg=typer.colors.YELLOW, bold=True)
+            axi.emit(shown | {"outcome": NO_CHANGE})
             return
-        typer.secho(
-            f"Sending all {len(rows)} photos — the array replaces the whole photo set.",
-            fg=typer.colors.YELLOW,
+        axi.emit(
+            shown | _protected(changes),
+            notices=[
+                f"Sending all {len(rows)} photos - the array replaces the whole photo set",
+                *_export_intent(listing_id, export=export),
+            ],
         )
-        _export_intent_notice(listing_id, export=export)
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         await session.update_listing(listing_id, fields={"listingImages": rows})
-        read_back = {
-            int(image["id"]): image for image in await session.get_listing_photos(listing_id)
-        }
-        _report_readback(
+        photos = await _read_back(session.get_listing_photos(listing_id), listing_id=listing_id)
+        read_back = {int(image["id"]): image for image in photos}
+        _verify(
             [
                 (change, _captions_of(read_back[image_id]) if image_id in read_back else None)
                 for change, image_id in planned
-            ]
+            ],
+            check=f"hsctl get {listing_id} --fields listingImages",
         )
-        await _maybe_export(session, listing_id, export=export)
+        await _after_write(session, listing_id, export=export)
 
     _with_session(run)
 
 
-@app.command("calendar-set")
+@_command("calendar-set")
 def calendar_set(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     start: str = typer.Option(..., "--start", help="First date of the range, YYYY-MM-DD."),
@@ -879,6 +1404,7 @@ def calendar_set(
     stays, closures and the note are ordinary writes (docs/adr/0001). Per-day price is
     reachable through no flag here.
     """
+    _checked_range(start, end)
     named = {
         key: value
         for key, value in {
@@ -892,7 +1418,7 @@ def calendar_set(
         if value is not None
     }
     if not named:
-        raise typer.BadParameter("Name at least one calendar field to set.")
+        raise Refusal("Name at least one calendar field to set.")
 
     async def run(session: HostawaySession) -> None:
         days = await session.get_listing_availability(listing_id, start, end)
@@ -905,9 +1431,11 @@ def calendar_set(
             )
             for key, value in named.items()
         ]
-        typer.echo(f"Listing {listing_id} calendar {start}..{end} ({len(days)} days) — set:")
-        for line in render(changes):
-            typer.echo(line)
+        axi.emit(
+            _about(session, listing_id)
+            | {"range": f"{start}..{end}", "days": len(days)}
+            | _diff(changes)
+        )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         # Every field is named, and the payload builder drops the ones left unset.
@@ -922,15 +1450,18 @@ def calendar_set(
             closed_on_departure=closed_departure,
             note=note,
         )
-        read_back = await session.get_listing_availability(listing_id, start, end)
-        _report_readback(
-            [(change, day.get(change.field)) for change in changes for day in read_back]
+        read_back = await _read_back(
+            session.get_listing_availability(listing_id, start, end), listing_id=listing_id
+        )
+        _verify(
+            [(change, day.get(change.field)) for change in changes for day in read_back],
+            check=f"hsctl calendar {listing_id} --start {start} --end {end}",
         )
 
     _with_session(run)
 
 
-@app.command("amenities-set")
+@_command("amenities-set")
 def amenities_set(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     add: list[str] = typer.Option(
@@ -952,7 +1483,7 @@ def amenities_set(
     once the merged set has been read back.
     """
     if not add and not remove:
-        raise typer.BadParameter("Name at least one amenity to --add or --remove.")
+        raise Refusal("Name at least one amenity to --add or --remove.")
 
     async def run(session: HostawaySession) -> None:
         catalog = await session.get_amenities()
@@ -962,29 +1493,42 @@ def amenities_set(
         listing = await session.get_listing(listing_id)
         current = _amenity_ids(listing, listing_id)
         merged = sorted((set(current) | set(added)) - set(removed))
-
-        typer.echo(f"Listing {listing_id} — amenities:")
-        for line in _amenity_lines(current, merged, added, removed, names):
-            typer.echo(line)
-        for notice in _amenity_notices(current, added, removed, names):
-            typer.secho(notice, fg=typer.colors.YELLOW)
+        moves = [
+            {"change": "add", "id": amenity_id, "name": names.get(amenity_id, UNNAMED)}
+            for amenity_id in sorted(set(added) - set(current))
+        ] + [
+            {"change": "remove", "id": amenity_id, "name": names.get(amenity_id, UNNAMED)}
+            for amenity_id in sorted(set(removed) & set(current))
+        ]
+        # The whole set, before and after: Hostaway replaces it on every write, so the
+        # after list is exactly what the listing will carry.
+        shown = _about(session, listing_id) | {
+            "before": [f"{a}:{names.get(a, UNNAMED)}" for a in current],
+            "after": [f"{a}:{names.get(a, UNNAMED)}" for a in merged],
+        }
+        if moves:
+            shown["changes"] = moves
+        notices = _amenity_notices(current, added, removed, names)
         if merged == current:
-            typer.secho("No change — nothing to send.", fg=typer.colors.YELLOW, bold=True)
+            axi.emit(shown | {"outcome": NO_CHANGE}, notices=notices)
             return
 
         change = Change(field="listingAmenities", before=current, after=merged, label="amenities")
-        _export_intent_notice(listing_id, export=export)
+        axi.emit(shown, notices=notices + _export_intent(listing_id, export=export))
         if not _gate([change], apply=apply, allow_protected=False):
             return
         await session.update_listing_amenities(listing_id, merged)
-        read_back = await session.get_listing(listing_id)
-        _report_readback([(change, _amenity_ids(read_back, listing_id))])
-        await _maybe_export(session, listing_id, export=export)
+        read_back = await _read_back(session.get_listing(listing_id), listing_id=listing_id)
+        _verify(
+            [(change, _amenity_ids(read_back, listing_id))],
+            check=f"hsctl listing-amenities {listing_id}",
+        )
+        await _after_write(session, listing_id, export=export)
 
     _with_session(run)
 
 
-@app.command()
+@_command("export")
 def export(
     listing_id: int = typer.Argument(..., help="Hostaway listing ID."),
     channel: Channel = typer.Option(
@@ -997,23 +1541,25 @@ def export(
     Hostaway saves an edit without sending it onward: only booking settings reach a
     channel on their own, so content, amenities and captions stay invisible to guests
     until they are exported. This is the one hsctl command whose effect is on the
-    channel rather than on Hostaway, which is why it previews first like any write.
+    channel rather than on Hostaway, which is why it is a dry run first like any write.
     """
 
     async def run(session: HostawaySession) -> None:
-        _channel_facing_notice(listing_id, channel)
+        axi.emit(
+            _about(session, listing_id) | {"channel": channel.value},
+            notices=[_channel_facing(listing_id, channel)],
+        )
         if not apply:
-            _dry_run_notice()
+            axi.emit({"outcome": DRY_RUN}, hints=[RERUN_WITH_APPLY])
             return
         if not await export_listing_to_airbnb(session, listing_id):
-            typer.secho(
-                f"Export to {channel.value} FAILED — nothing reached the channel.",
-                fg=typer.colors.RED,
-                bold=True,
-                err=True,
+            axi.fail(
+                f"Export to {channel.value} failed - nothing reached the channel.",
+                code=EXPORT_FAILED_CODE,
+                exit_code=HOSTAWAY_EXIT_CODE,
+                hints=["Re-run the same command; if it fails again, run `hsctl doctor`"],
             )
-            raise typer.Exit(code=HOSTAWAY_EXIT_CODE)
-        _export_triggered_notice(channel)
+        axi.emit({"outcome": _triggered(channel)})
 
     _with_session(run)
 
@@ -1021,126 +1567,164 @@ def export(
 # --- the write gate --------------------------------------------------------
 
 
-def _gate(changes: Sequence[Change], *, apply: bool, allow_protected: bool) -> bool:
-    """Judge a previewed write and say whether the caller may send it.
+def _about(session: HostawaySession, listing: int | str) -> dict[str, Any]:
+    """The lines every write's diff opens with: which listing, surface and account.
 
-    The command has already shown the diff — an operator can always see what it
-    would do. What is decided here is whether it goes: a change that touches a
-    protected field says so, and asking to apply one without ``--allow-protected``
-    stops the command dead, with nothing sent (docs/adr/0001).
+    The banner says the same on stderr. A reader of stdout alone - an agent piping
+    the document somewhere - still has to see where the write is going.
+    """
+    return {
+        "listing": listing,
+        "surface": str(surface_of(session.base_url)),
+        "account": session.account_id,
+    }
+
+
+def _diff(changes: Sequence[Change]) -> dict[str, Any]:
+    """The change table and its protected fields, as a write's diff prints them."""
+    if not changes:
+        return {}
+    rows = [{key: cell(value) for key, value in row.items()} for row in diff_rows(changes)]
+    return {"changes": rows} | _protected(changes)
+
+
+def _protected(changes: Sequence[Change]) -> dict[str, Any]:
+    """The protected fields a change touches, when it touches any."""
+    protected = protected_fields_in(changes)
+    return {"protected": protected} if protected else {}
+
+
+def _gate(changes: Sequence[Change], *, apply: bool, allow_protected: bool) -> bool:
+    """Judge a write whose diff is printed, and say whether the caller may send it.
+
+    The diff is already on stdout, so the reader can always see what the write would
+    do. What is decided here is whether it goes: asking to apply a change to a
+    protected field without ``--allow-protected`` stops the command, with nothing
+    sent (docs/adr/0001).
 
     Every mutating command ends here, ``create`` included: what makes a write
     protected is a protected field in the change, never the name of the command that
-    built it.
+    built it. No hint here is a command line carrying ``--allow-protected``: that flag
+    stands for the account owner's approval, and a reader handed it ready to run is
+    one keystroke from sending a change nobody approved.
     """
     protected = protected_fields_in(changes)
-    if protected:
-        typer.secho(
-            f"Protected fields in this change: {', '.join(protected)}.",
-            fg=typer.colors.YELLOW,
-            bold=True,
-        )
+    names = ", ".join(protected)
+    approval = (
+        f"Ask the account owner to approve the change to {names} before adding --allow-protected"
+    )
     if protected and apply and not allow_protected:
-        typer.secho(
-            f"Refusing: {', '.join(protected)} needs --allow-protected as well as "
-            "--apply. Nothing sent.",
-            fg=typer.colors.RED,
-            bold=True,
-            err=True,
+        verb = "is protected and needs" if len(protected) == 1 else "are protected and need"
+        axi.fail(
+            f"{names} {verb} --allow-protected as well as --apply. Nothing sent.",
+            code=PROTECTED_CODE,
+            exit_code=REFUSED_EXIT_CODE,
+            hints=[approval],
         )
-        raise typer.Exit(code=REFUSED_EXIT_CODE)
     if not apply:
-        _dry_run_notice()
+        hints = (
+            [
+                f"{names} {'is' if len(protected) == 1 else 'are'} protected: sending takes "
+                "--apply and --allow-protected",
+                approval,
+            ]
+            if protected
+            else [RERUN_WITH_APPLY]
+        )
+        axi.emit({"outcome": DRY_RUN}, hints=hints)
         return False
     return True
 
 
-def _export_intent_notice(listing_id: int, *, export: bool) -> None:
-    """Say that a write asked to go on to a channel, while the diff is still a preview.
+async def _read_back(read: Awaitable[T], *, listing_id: int) -> T:
+    """Read a listing again after a write was sent, or say the write is unverified.
 
-    ``--export`` is the only thing that carries an ordinary save past Hostaway, so a
-    run carrying it is channel-facing from the start. The operator hears that beside
-    the diff, where --apply is still untyped, rather than after the export has gone.
+    The request has gone by now, so a failed read is not a failed write: it is a
+    write nobody can vouch for. Said as its own error, because the next move is to
+    look before sending anything again, not to re-run.
     """
-    if export:
-        _channel_facing_notice(listing_id, Channel.AIRBNB)
+    try:
+        return await read
+    except HostawayError as error:
+        axi.fail(
+            f"The write was sent, then reading listing {listing_id} back failed ({error}). "
+            "Whether it landed is not known.",
+            code=SENT_UNVERIFIED_CODE,
+            exit_code=HOSTAWAY_EXIT_CODE,
+            hints=[f"Run `hsctl get {listing_id}` to see what it carries before re-running"],
+        )
 
 
-async def _maybe_export(session: HostawaySession, listing_id: int, *, export: bool) -> None:
-    """Export a listing whose write has just landed, when the operator asked for it.
+def _verify(observations: Sequence[Observation], *, check: str) -> None:
+    """Print what the listing carries after an applied write, and stop if a field is gone."""
+    axi.emit({"readback": readback_rows(observations)})
+    if missing := dropped(observations):
+        axi.fail(
+            f"Hostaway reported success and did not store {', '.join(missing)}.",
+            code=DROPPED_CODE,
+            exit_code=HOSTAWAY_EXIT_CODE,
+            hints=[f"Run `{check}` to see what it carries now"],
+        )
+    axi.emit({"outcome": APPLIED})
+
+
+async def _after_write(session: HostawaySession, listing_id: int, *, export: bool) -> None:
+    """Export a listing whose write has just been verified, or say a save is not one.
 
     Only reached once the read-back agreed, so the write is not in question here: an
     export that fails leaves a listing that is right on Hostaway and stale on the
-    channel. That is worth its own exit code and its own sentence — an operator told
+    channel. That is worth its own exit code and its own sentence - a reader told
     only "failed" re-runs the write, which repairs nothing.
     """
     if not export:
+        axi.emit(
+            {},
+            hints=[
+                f"A save does not reach the channel: run `hsctl export {listing_id}` "
+                "to see what exporting it does"
+            ],
+        )
         return
     if await export_listing_to_airbnb(session, listing_id):
-        _export_triggered_notice(Channel.AIRBNB)
+        axi.emit({"export": _triggered(Channel.AIRBNB)})
         return
-    typer.secho(
-        f"Export to {Channel.AIRBNB.value} FAILED — but the write applied and was verified. "
-        f"The listing is saved on Hostaway and stale on the channel; "
-        f"re-run: hsctl export {listing_id} --apply",
-        fg=typer.colors.RED,
-        bold=True,
-        err=True,
+    axi.fail(
+        f"The write applied and was verified, then the export to {Channel.AIRBNB.value} "
+        "failed: the listing is saved on Hostaway and stale on the channel.",
+        code=EXPORT_FAILED_CODE,
+        exit_code=EXPORT_EXIT_CODE,
+        hints=[
+            f"Run `hsctl export {listing_id} --apply` to retry the export alone; "
+            "re-running the write repairs nothing"
+        ],
     )
-    raise typer.Exit(code=EXPORT_EXIT_CODE)
 
 
-def _channel_facing_notice(listing_id: int, channel: Channel) -> None:
-    """Say what an export does, before it is previewed or sent.
+def _export_intent(listing_id: int, *, export: bool) -> list[str]:
+    """The notice a write carrying ``--export`` prints beside its diff.
 
-    An operator reading a diff is looking at Hostaway; an export is the moment the
-    listing reaches the place guests read it. The command says so every time rather
-    than only when it is about to send, because the preview is where the decision is.
+    ``--export`` is the only thing that carries an ordinary save past Hostaway, so a
+    run carrying it is channel-facing from the start. The reader hears that beside the
+    diff, before --apply, rather than after the export has gone.
     """
-    typer.secho(
+    return [_channel_facing(listing_id, Channel.AIRBNB)] if export else []
+
+
+def _channel_facing(listing_id: int, channel: Channel) -> str:
+    """What an export does, said before it is a dry run or sent."""
+    return (
         f"Channel-facing: this pushes listing {listing_id}'s saved content to "
-        f"{channel.value}, where guests see it.",
-        fg=typer.colors.YELLOW,
-        bold=True,
+        f"{channel.value}, where guests see it"
     )
 
 
-def _export_triggered_notice(channel: Channel) -> None:
-    """Say that the export was accepted, and that the channel is not there yet.
-
-    Hostaway queues the export and answers immediately, so "triggered" is the whole
-    of what this command can promise: the channel catches up minutes later.
-    """
-    typer.secho(
-        f"Export to {channel.value} triggered — the channel reflects it in a few minutes.",
-        fg=typer.colors.GREEN,
-        bold=True,
-    )
-
-
-def _dry_run_notice() -> None:
-    """Say that a previewed write has not been sent."""
-    typer.secho(
-        "DRY RUN — nothing sent. Re-run with --apply to send it.",
-        fg=typer.colors.YELLOW,
-        bold=True,
-    )
-
-
-def _report_readback(observations: Sequence[Observation]) -> None:
-    """Print what the listing carries after an applied write, and stop if a field is gone."""
-    typer.echo("Applied. Read-back:")
-    for line in render_readback(observations):
-        typer.echo(line)
-    missing = dropped(observations)
-    if missing:
-        typer.secho(f"Dropped by Hostaway: {', '.join(missing)}.", fg=typer.colors.RED, bold=True)
-        raise typer.Exit(code=HOSTAWAY_EXIT_CODE)
-    typer.secho("Verified.", fg=typer.colors.GREEN, bold=True)
+def _triggered(channel: Channel) -> str:
+    """An accepted export. Hostaway queues it, so the channel is not there yet."""
+    return f"triggered to {channel.value} - the channel reflects it in a few minutes"
 
 
 def _plural(count: int, noun: str) -> str:
-    """``2 fields``, ``1 field`` — a count reads wrong without its noun agreeing."""
+    """``2 fields``, ``1 field``: a count reads wrong without its noun agreeing."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
@@ -1218,21 +1802,22 @@ def _wifi_password(draft: Mapping[str, Any], *, apply: bool) -> str | None:
     if secret.strip():
         return secret
     if apply and draft.get("wifi_ssid"):
-        raise typer.BadParameter(
+        raise Refusal(
             f"The draft names a wifi network but {WIFI_PASSWORD_ENV} is unset. "
-            "Refusing to publish a network name with no password."
+            "Refusing to publish a network name with no password.",
+            hints=[f"Export {WIFI_PASSWORD_ENV} in the environment, then re-run"],
         )
     return None
 
 
-def _wifi_notice(draft: Mapping[str, Any], wifi_password: str | None) -> None:
-    """Say that a network name in the diff is missing the password that belongs with it."""
+def _wifi_notice(draft: Mapping[str, Any], wifi_password: str | None) -> list[str]:
+    """The notice that a network name in the diff is missing its password."""
     if draft.get("wifi_ssid") and wifi_password is None:
-        typer.secho(
+        return [
             f"{WIFI_PASSWORD_ENV} is unset, so wifiPassword is absent from this dry run. "
-            "Set it before --apply, or the network name goes up without its password.",
-            fg=typer.colors.YELLOW,
-        )
+            "Set it before --apply, or the network name goes up without its password"
+        ]
+    return []
 
 
 def _parse_fields(assignments: Sequence[str]) -> dict[str, Any]:
@@ -1241,7 +1826,7 @@ def _parse_fields(assignments: Sequence[str]) -> dict[str, Any]:
     for assignment in assignments:
         key, separator, value = assignment.partition("=")
         if not separator or not key.strip():
-            raise typer.BadParameter(f"--field wants KEY=VALUE, got {assignment!r}")
+            raise Refusal(f"--field wants KEY=VALUE, got {assignment!r}")
         fields[key.strip()] = _wire_value(value)
     return fields
 
@@ -1268,15 +1853,15 @@ def _caption_plan(plan_path: Path) -> dict[int, str]:
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except ValueError as error:
-        raise typer.BadParameter(f"Caption plan is not valid JSON: {error}") from error
+        raise Refusal(f"Caption plan is not valid JSON: {error}") from error
     if not isinstance(plan, list) or not all(isinstance(row, dict) for row in plan):
-        raise typer.BadParameter("Caption plan must be a JSON array of {id, caption} objects.")
+        raise Refusal("Caption plan must be a JSON array of {id, caption} objects.")
     try:
         wanted = {int(row["id"]): str(row["caption"]) for row in plan}
     except (KeyError, TypeError, ValueError) as error:
-        raise typer.BadParameter(f"Every caption plan row needs id and caption: {error}") from error
+        raise Refusal(f"Every caption plan row needs id and caption: {error}") from error
     if blank := sorted(image_id for image_id, text in wanted.items() if not text.strip()):
-        raise typer.BadParameter(f"Blank caption for photo ids: {blank}")
+        raise Refusal(f"Blank caption for photo ids: {blank}")
     return wanted
 
 
@@ -1321,7 +1906,7 @@ def _resolve_catalog(
         elif text.lower() in by_name:
             resolved.append(by_name[text.lower()])
         else:
-            raise typer.BadParameter(f"Unknown {kind}: {token!r}")
+            raise Refusal(f"Unknown {kind}: {token!r}")
     return resolved
 
 
@@ -1339,19 +1924,19 @@ def _draft(path: Path, *, required: Mapping[str, str] = REQUIRED_DRAFT_KEYS) -> 
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as error:
-        raise typer.BadParameter(f"{path} is not valid YAML: {error}") from error
+        raise Refusal(f"{path} is not valid YAML: {error}") from error
     if not isinstance(document, dict):
-        raise typer.BadParameter(f"{path} must be a YAML mapping describing one listing.")
+        raise Refusal(f"{path} must be a YAML mapping describing one listing.")
     for key, purpose in required.items():
         if not document.get(key):
-            raise typer.BadParameter(f"{path} has no {key}: {purpose}.")
+            raise Refusal(f"{path} has no {key}: {purpose}.")
     for key, (shape, expected) in DRAFT_SHAPES.items():
         value = document.get(key)
         if value is not None and not isinstance(value, shape):
-            raise typer.BadParameter(f"{path}: {key} must be {expected}.")
+            raise Refusal(f"{path}: {key} must be {expected}.")
     for index, bed in enumerate(document.get("bed_config") or []):
         if not isinstance(bed, Mapping):
-            raise typer.BadParameter(
+            raise Refusal(
                 f"{path}: bed_config[{index}] must be a mapping of room_id, bed_type "
                 "and quantity, not one name on its own."
             )
@@ -1395,22 +1980,26 @@ async def _refuse_duplicate_name(session: HostawaySession, title: str) -> None:
         except HostawayPaginationError as error:
             # The strict seam names the contract Hostaway broke, which is the right
             # thing to keep and the wrong thing to hand an operator on its own.
-            _stop(
-                ValueError(
-                    f"Hostaway did not answer a page this walk can trust ({error.code}), "
-                    f"so a listing named {title!r} cannot be ruled out. Nothing sent."
-                ),
-                HOSTAWAY_EXIT_CODE,
+            axi.fail(
+                f"Hostaway did not answer a page this walk can trust ({error.code}), "
+                f"so a listing named {title!r} cannot be ruled out. Nothing sent.",
+                code=PROTOCOL_CODE,
+                exit_code=HOSTAWAY_EXIT_CODE,
+                hints=["Re-run the same command; the duplicate check walks the account again"],
             )
         if any(str(listing.get("name")) == title for listing in page.result):
-            raise typer.BadParameter(
+            raise Refusal(
                 f"A listing named {title!r} already exists on this account; "
-                "refusing to create a second one."
+                "refusing to create a second one.",
+                hints=[
+                    "Run `hsctl listings` to find it, or give the draft a different title "
+                    "to create another listing"
+                ],
             )
         offset = page.next_offset
         if offset >= page.count:
             return
-    raise typer.BadParameter(
+    raise Refusal(
         f"Could not read the whole account within {MAX_LISTING_PAGES} pages, so a "
         "listing of this name cannot be ruled out. Nothing sent."
     )
@@ -1441,30 +2030,14 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     computed from a guess would delete every amenity the listing actually has.
     """
     if not isinstance(listing.get("listingAmenities"), list):
-        _stop(
-            ValueError(
-                f"Listing {listing_id} came back without a readable amenity set; "
-                "refusing to compute a merge that could delete every amenity."
-            ),
-            HOSTAWAY_EXIT_CODE,
+        axi.fail(
+            f"Listing {listing_id} came back without a readable amenity set; "
+            "refusing to compute a merge that could delete every amenity.",
+            code=PROTOCOL_CODE,
+            exit_code=HOSTAWAY_EXIT_CODE,
+            hints=[f"Run `hsctl listing-amenities {listing_id}` to see what Hostaway returns"],
         )
     return _listing_amenity_ids(listing)
-
-
-def _amenity_lines(
-    current: Sequence[int],
-    merged: Sequence[int],
-    added: Sequence[int],
-    removed: Sequence[int],
-    names: Mapping[int, str],
-) -> list[str]:
-    """The amenity diff: the whole set before and after, and what moved."""
-    return [
-        f"  before ({len(current)}): {_named(current, names)}",
-        f"  after  ({len(merged)}): {_named(merged, names)}",
-        f"  + added:   {_named(sorted(set(added) - set(current)), names)}",
-        f"  - removed: {_named(sorted(set(removed) & set(current)), names)}",
-    ]
 
 
 def _amenity_notices(
@@ -1476,9 +2049,9 @@ def _amenity_notices(
     """What was asked for that the listing's own set makes a no-op."""
     notices = []
     if absent := sorted(set(removed) - set(current)):
-        notices.append(f"Not on the listing, so not removed: {_named(absent, names)}.")
+        notices.append(f"Not on the listing, so not removed: {_named(absent, names)}")
     if present := sorted(set(added) & set(current)):
-        notices.append(f"Already on the listing, so not added: {_named(present, names)}.")
+        notices.append(f"Already on the listing, so not added: {_named(present, names)}")
     return notices
 
 
@@ -1487,7 +2060,7 @@ def _named(amenity_ids: Sequence[int], names: Mapping[int, str]) -> str:
     return ", ".join(f"{a}:{names.get(a, '?')}" for a in amenity_ids) or "(none)"
 
 
-# --- session and rendering -------------------------------------------------
+# --- session and failures --------------------------------------------------
 
 
 def _configuration() -> Configuration:
@@ -1495,12 +2068,15 @@ def _configuration() -> Configuration:
 
     A create merges the operator's own values into every payload and this package
     ships none of its own, so an absent or unreadable configuration stops the
-    command before a session exists — nothing is sent (docs/adr/0002).
+    command before a session exists - nothing is sent (docs/adr/0002).
     """
     try:
         return load_config()
     except ConfigError as error:
-        _refuse(error)
+        _setup_failed(
+            error,
+            f"Copy {EXAMPLE_CONFIG}, fill in your house defaults, and point HSCTL_CONFIG at it",
+        )
 
 
 def _with_session(operation: Callable[[HostawaySession], Awaitable[None]]) -> None:
@@ -1516,7 +2092,8 @@ def _with_session(operation: Callable[[HostawaySession], Awaitable[None]]) -> No
     try:
         asyncio.run(runner())
     except HostawayError as error:
-        _stop(error, HOSTAWAY_EXIT_CODE)
+        message, code, hints = _hostaway_failure(error)
+        axi.fail(message, code=code, exit_code=HOSTAWAY_EXIT_CODE, hints=hints)
 
 
 def _build_session() -> HostawaySession:
@@ -1524,7 +2101,7 @@ def _build_session() -> HostawaySession:
     try:
         credentials = load_credentials()
     except CredentialsError as error:
-        _refuse(error)
+        _setup_failed(error, "Run `hsctl doctor` to see which setting is missing")
     _announce(credentials)
     try:
         return HostawaySession(
@@ -1534,7 +2111,7 @@ def _build_session() -> HostawaySession:
             token_cache=_token_cache(credentials),
         )
     except TokenCacheError as error:
-        _refuse(error)
+        _setup_failed(error, "Repair or delete the token cache file, or unset HSCTL_TOKEN_CACHE")
 
 
 def _token_cache(credentials: Credentials) -> TokenCache | None:
@@ -1544,15 +2121,51 @@ def _token_cache(credentials: Credentials) -> TokenCache | None:
     return TokenCache(path=credentials.token_cache_path, account_id=credentials.account_id)
 
 
-def _refuse(error: Exception) -> NoReturn:
-    """Report a setup problem the operator has to fix, and stop."""
-    _stop(error, SETUP_EXIT_CODE)
+def _setup_failed(error: Exception, fix: str) -> NoReturn:
+    """Report a setup problem the operator has to fix, and stop with nothing sent."""
+    axi.fail(str(error), code=SETUP_CODE, exit_code=SETUP_EXIT_CODE, hints=[fix])
 
 
-def _stop(error: Exception, code: int) -> NoReturn:
-    """Say what went wrong on stderr, in one line, and exit with ``code``."""
-    typer.secho(str(error), fg=typer.colors.RED, err=True)
-    raise typer.Exit(code=code)
+def _hostaway_failure(error: HostawayError) -> tuple[str, str, list[str]]:
+    """The sentence, ``code:`` and next step for one way Hostaway can fail a request.
+
+    The exit code is 1 for all of them: Hostaway refused or dropped the request. The
+    code says which, because the next move differs - fix the credentials, wait out a
+    rate limit, or look for a listing a create may have made before trying again.
+    """
+    if isinstance(error, HostawayCreateError):
+        if error.code in CREATE_MAY_EXIST:
+            return (
+                f"The create may or may not have happened ({error.code}).",
+                error.code,
+                ["Run `hsctl listings` and look for the draft's title before running create again"],
+            )
+        return (
+            f"Hostaway did not create the listing ({error.code}).",
+            error.code,
+            ["Nothing was created; correct what Hostaway refused, then re-run"],
+        )
+    if isinstance(error, HostawayReadbackError):
+        return (
+            f"The write was sent and listing {error.listing_id} does not read back as sent "
+            f"({error.code}).",
+            error.code,
+            [f"Run `hsctl get {error.listing_id}` to see what it carries before re-running"],
+        )
+    if isinstance(error, HostawayProtocolError):
+        return (
+            f"Hostaway answered {error.endpoint} in a form hsctl cannot trust ({error.code}).",
+            PROTOCOL_CODE,
+            ["Re-run the same command, and run `hsctl doctor` if it repeats"],
+        )
+    for kind, code, hint in HOSTAWAY_FAILURES:
+        if isinstance(error, kind):
+            return str(error), code, [hint]
+    return (
+        str(error),
+        PROTOCOL_CODE,
+        ["Re-run the same command, and run `hsctl doctor` if it repeats"],
+    )
 
 
 def _announce(credentials: Credentials) -> None:
@@ -1562,24 +2175,6 @@ def _announce(credentials: Credentials) -> None:
         f"hsctl {surface} | account {credentials.account_id} | {credentials.base_url}",
         fg=typer.colors.RED if surface is Surface.LIVE else typer.colors.CYAN,
         err=True,
-    )
-
-
-def _total_line(total: int, *, shown: int, noun: str) -> str:
-    """How many rows are printed, and out of how many when that differs.
-
-    Counts what is on the page first, because that is the one number this command
-    can prove. The account total is Hostaway's, and a session that could not read
-    it reports zero, which must never be mistaken for an empty account.
-    """
-    if shown < total:
-        return f"{shown} of {total} {noun}"
-    return f"{shown} {noun}"
-
-
-def _row(listing_id: str, name: str, internal: str, channel: str) -> str:
-    return (
-        f"{listing_id:>{ID_WIDTH}}  {name:<{NAME_WIDTH}}  {internal:<{INTERNAL_WIDTH}}  {channel}"
     )
 
 
@@ -1597,47 +2192,3 @@ def _listing_amenity_ids(listing: Mapping[str, Any]) -> list[int]:
         if isinstance(row, dict) and isinstance(row.get("amenityId"), int)
     }
     return sorted(ids)
-
-
-def _amenity_row(amenity_id: str, name: str) -> str:
-    return f"{amenity_id:>{ID_WIDTH}}  {name}"
-
-
-def _calendar_row(
-    day: str, available: str, price: str, minimum: str, maximum: str, closed: str, note: str
-) -> str:
-    return (
-        f"{day:<{DATE_WIDTH}}  {available:<{AVAIL_WIDTH}}  {price:>{PRICE_WIDTH}}  "
-        f"{minimum:>{STAY_WIDTH}}  {maximum:>{STAY_WIDTH}}  {closed:<{CLOSED_WIDTH}}  {note}"
-    )
-
-
-def _flag(value: Any) -> str:
-    """Hostaway's 0/1 calendar flag as yes or no.
-
-    Anything else is blank rather than guessed: a day whose availability this
-    command could not read must not be printed as one that is closed.
-    """
-    if value is True or value == 1:
-        return "yes"
-    if value is False or value == 0:
-        return "no"
-    return BLANK
-
-
-def _closures(day: dict[str, Any]) -> str:
-    """Which ends of a stay this day is closed on, if either."""
-    marks = [
-        name
-        for name, key in (("arrival", "closedOnArrival"), ("departure", "closedOnDeparture"))
-        if day.get(key) is True or day.get(key) == 1
-    ]
-    return ", ".join(marks) if marks else BLANK
-
-
-def _cell(value: Any, width: int | None) -> str:
-    """One column's text: never empty, never wider than its column."""
-    text = BLANK if value is None or value == "" else str(value)
-    if width is not None and len(text) > width:
-        return text[: width - 1] + "…"
-    return text

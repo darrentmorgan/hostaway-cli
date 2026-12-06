@@ -12,7 +12,7 @@ import respx
 from typer.testing import CliRunner
 
 from hostaway_cli.cli import app
-from hostaway_mocks import cli_env, mock_access_tokens, mock_endpoint
+from hostaway_mocks import cli_env, mock_access_tokens, mock_endpoint, toon
 
 runner = CliRunner()
 
@@ -27,7 +27,8 @@ def test_a_listing_hostaway_does_not_have_is_reported_not_raised(
 
     assert result.exit_code == 1, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert "/listings/9999" in result.stderr
+    assert "/listings/9999" in toon(result.stdout)["error"]
+    assert toon(result.stdout)["code"] == "not_found"
     assert "Traceback" not in result.output
 
 
@@ -43,5 +44,6 @@ def test_credentials_hostaway_rejects_are_reported_not_raised(
 
     assert result.exit_code == 1, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
-    assert "credentials" in result.stderr
+    assert "credentials" in toon(result.stdout)["error"]
+    assert toon(result.stdout)["code"] == "auth"
     assert "Traceback" not in result.output

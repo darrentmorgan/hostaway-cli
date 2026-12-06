@@ -32,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = REPO_ROOT / "src" / "hostaway_cli"
 ARCHITECTURE = REPO_ROOT / "docs" / "architecture.md"
 README = REPO_ROOT / "README.md"
+SKILL = REPO_ROOT / "skills" / "hsctl" / "SKILL.md"
 CONTRIBUTING = REPO_ROOT / "CONTRIBUTING.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -61,6 +62,7 @@ def documentation_files() -> list[Path]:
         {
             *REPO_ROOT.glob("*.md"),
             *(REPO_ROOT / "docs").rglob("*.md"),
+            *(REPO_ROOT / "skills").rglob("*.md"),
             *github.glob("*.md"),
             *github.glob("ISSUE_TEMPLATE/*"),
         }
@@ -271,6 +273,18 @@ def test_every_command_hsctl_publishes_is_shown_in_the_readme() -> None:
 
     unshown = sorted(command for command in published_commands() if f"hsctl {command}" not in text)
     assert not unshown, f"commands the README does not show: {unshown}"
+
+
+def test_every_command_hsctl_publishes_is_shown_in_the_agent_skill() -> None:
+    """The skill is how an agent learns the tool before it runs it, so it cannot fall behind.
+
+    AXI asks for a skill that never drifts from the CLI's own guidance (``docs/adr/0005``);
+    the command set is read off the CLI, the same witness the README is held to.
+    """
+    text = SKILL.read_text(encoding="utf-8")
+
+    unshown = sorted(command for command in published_commands() if f"hsctl {command}" not in text)
+    assert not unshown, f"commands the skill does not show: {unshown}"
 
 
 def test_every_environment_variable_the_package_reads_is_documented_in_the_readme() -> None:
