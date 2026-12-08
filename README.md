@@ -4,7 +4,7 @@
 Every write is a dry run until you pass `--apply`; protected fields need `--allow-protected` as well;
 every applied write is read back and compared.
 
-Status: public, pre-release (v0.1, rough edges, feedback welcome). Nothing is tagged yet.
+Status: public, v0.1.0 (rough edges, feedback welcome).
 `CONTEXT.md` holds the vocabulary, `docs/adr/` the
 decisions that shape it, and work is tracked in GitHub Issues.
 
@@ -25,7 +25,7 @@ you are working on. To try it once without installing anything:
 uvx --from git+https://github.com/darrentmorgan/hostaway-cli hsctl --help
 ```
 
-Add `@` and a tag to pin a release once there is one
+Add `@` and a tag to pin a release
 (`git+https://github.com/darrentmorgan/hostaway-cli@v0.1.0`), and
 `uv tool upgrade hostaway-cli` to move up. Python 3.11 or newer is required; uv fetches one
 if you have not got it.
