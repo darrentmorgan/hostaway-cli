@@ -146,21 +146,26 @@ def test_contributing_names_every_check_ci_runs() -> None:
     assert not undocumented, f"checks CI runs that CONTRIBUTING.md does not: {undocumented}"
 
 
-def test_the_changelog_opens_at_unreleased() -> None:
-    """Nothing is released yet, so the first section a reader meets is the next release.
+def test_the_changelog_matches_the_package_version() -> None:
+    """Every released version has its own changelog section, and pre-releases open at Unreleased.
 
-    The package version is the witness: while it carries a pre-release suffix there is no
-    tagged version for the changelog to have a section about.
+    The package version is the witness: a ``.dev0`` suffix means nothing is tagged yet,
+    whereas a released version must already have a ``## [<version>]`` section in
+    ``CHANGELOG.md``.
     """
     headings = [
         line.strip()
         for line in CHANGELOG.read_text(encoding="utf-8").splitlines()
         if line.startswith("## ")
     ]
+    pkg_version = version("hostaway-cli")
 
-    assert version("hostaway-cli").endswith(".dev0"), "a released version needs its own section"
     assert headings, "the changelog has no sections at all"
     assert "Unreleased" in headings[0], f"the changelog opens at {headings[0]!r}"
+    if not pkg_version.endswith(".dev0"):
+        assert any(heading.startswith(f"## [{pkg_version}]") for heading in headings[1:]), (
+            f"version {pkg_version} has no changelog section: {headings}"
+        )
 
 
 # The whole of what a reader is owed, whatever else the repository grows. ADRs are not
