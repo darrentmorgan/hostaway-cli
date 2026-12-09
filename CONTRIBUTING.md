@@ -31,13 +31,15 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy
 uv run pytest
-uv run --with "typer==0.27.0" pytest
+uv pip install "typer==0.27.2"
+uv run --no-sync pytest
 ```
 
-`uv.lock` holds the newest typer the package allows; the last line runs the suite again on
-the oldest. `hsctl`'s help reads typer internals that changed shape inside that range, so
-both ends are tested. If you move the typer range in `pyproject.toml`, move the version in
-that line and in `.github/workflows/ci.yml` with it.
+`uv.lock` holds the newest typer the package allows; the last two lines run the suite again
+on the oldest. `hsctl`'s help reads typer internals that changed shape inside that range,
+so both ends are tested. The next plain `uv run` puts the locked typer back. If you move
+the typer range in `pyproject.toml`, move the version in that line and in
+`.github/workflows/ci.yml` with it.
 
 `uv run ruff format .` writes the formatting the second line only checks. mypy is
 `strict = true` over `src`, `tests` and `scripts/demo`: a new module arrives fully
