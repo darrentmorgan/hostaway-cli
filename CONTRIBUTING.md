@@ -23,7 +23,7 @@ commit the updated `uv.lock` with it.
 
 ## The checks
 
-Run all four before you push. They are the same four CI runs on every pull request, in the
+Run all five before you push. They are the same five CI runs on every pull request, in the
 same order, so a green run here is a green run there:
 
 ```sh
@@ -31,9 +31,15 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy
 uv run pytest
+uv run --with "typer==0.27.0" pytest
 ```
 
-`uv run ruff format .` writes the formatting the third-last line only checks. mypy is
+`uv.lock` holds the newest typer the package allows; the last line runs the suite again on
+the oldest. `hsctl`'s help reads typer internals that changed shape inside that range, so
+both ends are tested. If you move the typer range in `pyproject.toml`, move the version in
+that line and in `.github/workflows/ci.yml` with it.
+
+`uv run ruff format .` writes the formatting the second line only checks. mypy is
 `strict = true` over `src`, `tests` and `scripts/demo`: a new module arrives fully
 annotated or not at all.
 
@@ -112,7 +118,7 @@ needing a word the dictionary has not got, add it there in the same change.
 - Note anything a reviewer should look at twice: a new protected field, a changed exit
   code, a new environment variable, a dependency.
 - Add an entry to `CHANGELOG.md` under `Unreleased` for anything an operator would notice.
-- CI has to be green. It runs the four checks above on 3.11 and 3.13, plus the scrub.
+- CI has to be green. It runs the five checks above on 3.11 and 3.13, plus the scrub.
 
 ## Reporting a vulnerability
 

@@ -44,3 +44,9 @@ jobs:
 
       - name: Test
         run: uv run pytest
+
+      - name: Test on the oldest typer allowed
+        # uv.lock tests the newest typer in range. hsctl's help reads typer internals
+        # that changed shape inside that range, so the floor in pyproject.toml is
+        # tested too.
+        run: uv run --with "typer==0.27.0" pytest
