@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args, get_origin
 
 import typer
 from toon_format import encode
@@ -145,11 +145,29 @@ def _value_of(param: Parameter) -> str:
     """What a flag takes after it, or nothing for an on/off flag."""
     if isinstance(param, TyperOption) and param.is_flag:
         return ""
-    choices = getattr(param.type, "choices", None)
+    choices, kind = _value_type(param)
     if choices:
         return "|".join(str(choice) for choice in choices)
-    kind = getattr(param.type, "name", "text")
     return "repeatable " + kind if param.multiple else kind
+
+
+def _value_type(param: Parameter) -> tuple[Sequence[Any], str]:
+    """The choices a flag accepts, if it is limited to some, and its value's type name.
+
+    typer 0.29 dropped click's ``type`` from its parameters and describes each one
+    with a ``type_descriptor`` read from the annotation instead. The package allows
+    typer on both sides of that change, so both shapes are read.
+    """
+    descriptor = getattr(param, "type_descriptor", None)
+    if descriptor is not None:
+        annotation = descriptor.annotation
+        if get_origin(annotation) is list:
+            # A repeatable flag is annotated list[str]; the help names what one
+            # value is and says "repeatable" itself.
+            (annotation,) = get_args(annotation)
+        return descriptor.choices or (), getattr(annotation, "__name__", "text")
+    click_type = getattr(param, "type", None)
+    return getattr(click_type, "choices", None) or (), getattr(click_type, "name", "text")
 
 
 def _default_of(param: Parameter) -> Any:
