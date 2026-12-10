@@ -35,7 +35,12 @@ hsctl calendar 1001 --start 2027-01-01 --end 2027-01-31
 hsctl amenities --search pool
 hsctl listing-amenities 1001
 hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31
+hsctl reservations-created --since 2027-01-01T09:00:00 --json
 ```
+
+The created-reservations command returns candidates, not an exact audit: Hostaway filters by
+day, may ignore the filter on older accounts, and pagination can miss changing reservations.
+Always read its notices and pagination status.
 
 A reservation shows only its safe fields. Guest name, email, phone and address are never
 printed, and asking for one with `--fields` is refused.
