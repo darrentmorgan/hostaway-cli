@@ -16,6 +16,7 @@ import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from datetime import date, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -31,6 +32,8 @@ from hostaway_cli.config import ConfigError, Configuration, load_config
 from hostaway_cli.credentials import (
     ACCOUNT_ID_ENV_VAR,
     BASE_URL_ENV_VAR,
+    SECRET_KEY_ENV_VAR,
+    TOKEN_CACHE_ENV_VAR,
     Credentials,
     CredentialsError,
     environment,
@@ -80,6 +83,7 @@ from hostaway_cli.writes import (
 )
 
 T = TypeVar("T")
+_CREDENTIALS_STDIN: ContextVar[bool] = ContextVar("credentials_stdin", default=False)
 
 # What hsctl is, in the one sentence the home view and the help both open with.
 DESCRIPTION = (
@@ -407,6 +411,9 @@ def _print_version(value: bool) -> None:
 @app.callback()
 def main(
     ctx: typer.Context,
+    credentials_stdin: bool = typer.Option(
+        False, "--credentials-stdin", help="Read credential JSON from non-terminal stdin."
+    ),
     show_version: bool = typer.Option(
         False,
         "--version",
@@ -418,6 +425,9 @@ def main(
     ),
 ) -> None:
     """Operate one Hostaway account safely: every write is a dry run until applied."""
+    _CREDENTIALS_STDIN.set(credentials_stdin)
+    if credentials_stdin and ctx.invoked_subcommand in (None, "doctor"):
+        raise Refusal("--credentials-stdin requires a command that connects to Hostaway.")
     if ctx.invoked_subcommand is None:
         _home(ctx)
 
@@ -527,7 +537,7 @@ def listings(
         if not page:
             where = f" from offset {offset}" if offset else ""
             axi.emit(
-                {"listings": f"0 listings{where} on account {session.account_id}"},
+                {"listings": f"0 listings{where} on account {_account_label(session.account_id)}"},
                 hints=["Run `hsctl create <draft.yaml>` to add one"] if not offset else [],
             )
             return
@@ -1647,7 +1657,7 @@ def _about(session: HostawaySession, listing: int | str) -> dict[str, Any]:
     return {
         "listing": listing,
         "surface": str(surface_of(session.base_url)),
-        "account": session.account_id,
+        "account": _account_label(session.account_id),
     }
 
 
@@ -2167,11 +2177,53 @@ def _with_session(operation: Callable[[HostawaySession], Awaitable[None]]) -> No
         axi.fail(message, code=code, exit_code=HOSTAWAY_EXIT_CODE, hints=hints)
 
 
+def _stdin_requested() -> bool:
+    return _CREDENTIALS_STDIN.get()
+
+
+def _account_label(account_id: str) -> str:
+    return "(redacted)" if _stdin_requested() else account_id
+
+
+def _stdin_credentials() -> Credentials:
+    if sys.stdin.isatty():
+        raise CredentialsError("Credential JSON must be supplied through non-terminal stdin.")
+    try:
+        raw = sys.stdin.read(16385)
+        if len(raw) > 16384:
+            raise ValueError
+        values = json.loads(raw, object_pairs_hook=_unique_json_object)
+    except (ValueError, UnicodeError, OSError, RecursionError):
+        raise CredentialsError("Credential stdin must contain one valid JSON object.") from None
+    if not isinstance(values, dict) or set(values) != {"account_id", "secret_key"}:
+        raise CredentialsError("Credential JSON must contain account_id and secret_key only.")
+    if any(not isinstance(values[key], str) or not values[key] for key in values):
+        raise CredentialsError("Credential JSON values must be nonempty strings.")
+    source = {
+        ACCOUNT_ID_ENV_VAR: values["account_id"],
+        SECRET_KEY_ENV_VAR: values["secret_key"],
+        BASE_URL_ENV_VAR: os.environ.get(BASE_URL_ENV_VAR, ""),
+        TOKEN_CACHE_ENV_VAR: os.environ.get(TOKEN_CACHE_ENV_VAR, ""),
+    }
+    return load_credentials(source)
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
 def _build_session() -> HostawaySession:
     """The session this command runs on, announced before it is used."""
     try:
-        credentials = load_credentials()
+        credentials = _stdin_credentials() if _stdin_requested() else load_credentials()
     except CredentialsError as error:
+        if _stdin_requested():
+            _setup_failed(error, "Send valid credential JSON on non-terminal stdin")
         _setup_failed(error, "Run `hsctl doctor` to see which setting is missing")
     _announce(credentials)
     try:
@@ -2182,6 +2234,11 @@ def _build_session() -> HostawaySession:
             token_cache=_token_cache(credentials),
         )
     except TokenCacheError as error:
+        if _stdin_requested():
+            _setup_failed(
+                TokenCacheError("The token cache cannot be used for this account."),
+                "Repair or delete the token cache file, or unset HSCTL_TOKEN_CACHE",
+            )
         _setup_failed(error, "Repair or delete the token cache file, or unset HSCTL_TOKEN_CACHE")
 
 
@@ -2243,7 +2300,8 @@ def _announce(credentials: Credentials) -> None:
     """Say which account and which surface, on stderr, before anything is sent."""
     surface = credentials.surface
     typer.secho(
-        f"hsctl {surface} | account {credentials.account_id} | {credentials.base_url}",
+        f"hsctl {surface} | account {_account_label(credentials.account_id)}"
+        f" | {credentials.base_url}",
         fg=typer.colors.RED if surface is Surface.LIVE else typer.colors.CYAN,
         err=True,
     )

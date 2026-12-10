@@ -35,14 +35,24 @@ The examples below type `hsctl` as an installed command. From a clone, prefix th
 
 ## Credentials
 
-`hsctl` reads your account ID and secret from the environment and nowhere else, so you can
-keep them in any secret manager you like (`docs/adr/0003`). A `.env` file beside the project
-is read too; an exported variable always wins over the file.
+By default, `hsctl` reads your account ID and secret from the environment. A `.env` file
+beside the project is read too; an exported variable always wins over the file. A caller may
+instead select `--credentials-stdin` and supply credentials over a non-terminal pipe
+(`docs/adr/0006`).
+
+For stdin credentials, put `--credentials-stdin` before the command. Send one JSON object
+with exactly `account_id` and `secret_key`, both nonempty strings, then close stdin. Never
+put those values in command arguments, a shell command or a log. The input must not be a
+terminal. A malformed document is refused without trying environment credentials. The surface
+banner and write output redact the supplied account ID. `doctor` and the bare home view
+continue to inspect only the environment; they do not accept this flag. The stdin path does
+not load `.env`; set the nonsecret base URL and token-cache configuration in the process
+environment if needed.
 
 | Variable | | |
 | --- | --- | --- |
-| `HOSTAWAY_ACCOUNT_ID` | required | your numeric Hostaway account ID |
-| `HOSTAWAY_SECRET_KEY` | required | that account's API secret |
+| `HOSTAWAY_ACCOUNT_ID` | required by default | your numeric Hostaway account ID |
+| `HOSTAWAY_SECRET_KEY` | required by default | that account's API secret |
 | `HOSTAWAY_API_BASE_URL` | optional | defaults to `https://api.hostaway.com/v1` |
 | `HSCTL_TOKEN_CACHE` | optional | path to the token cache file |
 | `HSCTL_CONFIG` | optional | path to your configuration file; `create` and `backfill` refuse without it |

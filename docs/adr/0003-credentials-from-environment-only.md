@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by 0006
 ---
 # Credentials come from the environment only; the token cache is optional and account-bound
 

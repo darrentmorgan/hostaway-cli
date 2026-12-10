@@ -1,4 +1,4 @@
-"""Credentials come from the environment and nowhere else (docs/adr/0003).
+"""The default credential path reads the environment (docs/adr/0006).
 
 The command-level tests prove what an operator sees when the environment is
 incomplete; the rest read ``load_credentials`` as the plain function it is, with

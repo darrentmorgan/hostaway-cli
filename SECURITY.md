@@ -41,9 +41,10 @@ it in the open once a release carrying the fix exists. There is no bug bounty.
 These are the properties a report can be measured against. If you can break one, that is a
 vulnerability:
 
-- **Credentials come from the environment and nowhere else.** No password manager, no
-  vault, no keychain, no fallback, and no credential is ever written to the repository or
-  printed by a command (`docs/adr/0003`).
+- **Credentials come from the environment by default or explicitly from stdin.** The stdin
+  path refuses terminal input, malformed JSON and environment fallback, and redacts both
+  supplied values from CLI output. No password manager, vault or keychain fallback is used
+  (`docs/adr/0006`).
 - **The token cache is owner-only, atomic and account-bound.** `hsctl` refuses to read a
   cache file other users can read, refuses one written for a different account, and
   replaces it atomically so a killed command cannot leave a torn token behind.
