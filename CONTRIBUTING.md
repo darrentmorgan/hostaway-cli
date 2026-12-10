@@ -91,14 +91,16 @@ the only proof a change works. Write the offline test too.
 ## The safety model is not optional
 
 Four decisions shape every command, and a change that erodes one needs an ADR of its own
-before it needs a pull request. They are `docs/adr/0001` to `docs/adr/0004`:
+before it needs a pull request. They are `docs/adr/0001` to `docs/adr/0004`, with the credential source updated by
+`docs/adr/0006`:
 
 - every write is a dry run until `--apply`, and a protected field needs `--allow-protected`
   as well;
 - the gate reads the fields in the change, never the command's name;
 - every applied write is read back, and a field Hostaway silently dropped is reported;
 - house defaults come from the operator's configuration, credentials come from the
-  environment, and the surface banner is judged from the base URL.
+  environment by default or explicitly from stdin, and the surface banner is judged from
+  the base URL.
 
 If you add a command that writes, it does all of that, and it does it through the same
 helpers in `src/hostaway_cli/writes.py` as everything else.

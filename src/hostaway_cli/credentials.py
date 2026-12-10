@@ -1,8 +1,7 @@
-"""The account, secret and base URL a command runs against, read from the environment.
+"""The account, secret and base URL a command runs against.
 
-hsctl resolves credentials from environment variables and nothing else, so it
-makes no assumption about how an operator stores secrets: any secret manager,
-any shell, or a ``.env`` file beside the project (docs/adr/0003).
+The default credential source is the environment or a ``.env`` file. A CLI caller
+can explicitly supply credentials over stdin instead (docs/adr/0006).
 
     HOSTAWAY_ACCOUNT_ID   required   the numeric account ID
     HOSTAWAY_SECRET_KEY   required   that account's API secret
@@ -74,7 +73,7 @@ def load_credentials(env: Mapping[str, str] | None = None) -> Credentials:
         raise CredentialsError(
             f"Hostaway credentials missing: {', '.join(missing)}. "
             f"Export {' and '.join(REQUIRED_ENV_VARS)} in your shell or a .env file; "
-            "hsctl reads credentials from the environment and nowhere else."
+            "Alternatively, supply credentials through --credentials-stdin."
         )
     cache = source.get(TOKEN_CACHE_ENV_VAR)
     return Credentials(

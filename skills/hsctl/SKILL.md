@@ -25,6 +25,11 @@ hsctl version            # the installed version, bare
 
 `LIVE` means the real account. Say which surface you are on before you change anything.
 
+A caller may put `--credentials-stdin` before a network command and send a JSON object
+with string keys `account_id` and `secret_key` over non-terminal stdin, then close the
+pipe. Never log the object or put its values in arguments or the environment. This input
+does not fall back to environment credentials and its account ID is redacted in output.
+
 ## Reads
 
 ```sh

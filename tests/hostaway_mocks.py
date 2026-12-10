@@ -277,9 +277,9 @@ def villas() -> list[dict[str, Any]]:
 def cli_env(**overrides: str | None) -> dict[str, str | None]:
     """The environment a CLI test runs under, pointed at the mocked base URL.
 
-    Credentials come from the environment and nowhere else, so a CLI test that
-    wants a missing or wrong one overrides it here rather than reaching inside
-    the command.  ``None`` removes a variable outright.
+    The default credential path reads the environment, so a CLI test that wants
+    a missing or wrong one overrides it here rather than reaching inside the command.
+    ``None`` removes a variable outright.
     """
     env: dict[str, str | None] = {
         "HOSTAWAY_ACCOUNT_ID": ACCOUNT_ID,

@@ -38,7 +38,8 @@ across files is how one command comes to skip a step.
 
 Every command that talks to Hostaway goes through one helper that builds the session and
 prints the surface banner before anything is sent, so no command can quietly skip saying
-which account and which surface it is on (`docs/adr/0004`).
+which surface it is on and, for environment credentials, which account (`docs/adr/0004`).
+The explicit stdin credential path redacts the account in the banner and write output.
 
 What a command prints is one document on stdout, built for an agent to read
 (`docs/adr/0005`): TOON data, then `notices[N]:` and `help[N]:` lines, and an `error:` with
@@ -147,9 +148,9 @@ surface.
 Three facts are settled once, at the edges, and every layer above reads them rather than
 deciding for itself.
 
-- `src/hostaway_cli/credentials.py` — the account, secret and base URL, read from the
-  environment and nowhere else. No password manager, no vault, no fallback
-  (`docs/adr/0003`).
+- `src/hostaway_cli/credentials.py` — the account, secret and base URL. Credentials come from the
+  environment by default or from stdin when explicitly selected. There is no password
+  manager or vault fallback (`docs/adr/0006`).
 - `src/hostaway_cli/surface.py` — LIVE or SANDBOX, judged from the base URL's host alone.
   A flag can be set wrongly in either direction; the URL cannot be mislabelled
   (`docs/adr/0004`).
