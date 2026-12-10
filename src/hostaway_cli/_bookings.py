@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from hostaway_cli.errors import HostawayProtocolError
+
 RESERVATIONS = "/reservations"
 
 # Every reservation filter, under the query key Hostaway reads it as. The date
@@ -83,6 +85,19 @@ class _BookingsMixin:
         data = await self._get(RESERVATIONS, params=params)
         result = data.get("result", [])
         return result if isinstance(result, list) else []
+
+    async def search_created_bookings(
+        self, *, start_date: str, limit: int, after_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Read one creation-date-filtered page using Hostaway's cursor."""
+        params: dict[str, Any] = {"dateType": "creation", "startDate": start_date, "limit": limit}
+        if after_id is not None:
+            params["afterId"] = after_id
+        data = await self._get(RESERVATIONS, params=params)
+        result = data.get("result")
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise HostawayProtocolError("invalid_reservations_page", endpoint=RESERVATIONS)
+        return result
 
     async def get_booking(self, booking_id: int) -> dict[str, Any]:
         """One reservation in full, as Hostaway holds it."""

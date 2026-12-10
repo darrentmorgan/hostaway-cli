@@ -163,6 +163,7 @@ hsctl get 100001                            # one listing's key fields; --full f
 hsctl get 100001 --fields price,cleaningFee # exact fields, whole
 hsctl get 100001 --json > listing.json      # every field as JSON, for a file
 hsctl reservation-lookup --departure-start 2026-07-01 --departure-end 2026-07-31
+hsctl reservations-created --since 2026-07-01T09:00:00 --json
 hsctl calendar 100001 --start 2026-07-01 --end 2026-07-07
 hsctl amenities --search wifi               # the account's amenity catalog
 hsctl listing-amenities 100001              # one listing's amenities, resolved to names
@@ -173,6 +174,12 @@ hsctl listing-amenities 100001              # one listing's amenities, resolved 
 reservations by their Hostaway or channel ID. It prints a table of the safe fields below
 and a total per currency; `--fields` picks columns among the safe fields only, and `--json`
 prints them as JSON for another program.
+
+`reservations-created --since` returns safe-field candidates from Hostaway's creation-date
+filter, with pagination and notices in both TOON and JSON. Hostaway filters by day, so results
+may precede a supplied time; older account queries may ignore the filter entirely. Changes
+during pagination can omit rows. The command stops after 20 pages or a bad cursor and reports
+that results may be incomplete. Treat the output as candidates, not an exact time-based audit.
 
 ### Safe reservation fields
 
