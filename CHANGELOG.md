@@ -6,6 +6,15 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-10
+
+### Fixed
+
+- `hsctl <command> --help` no longer crashes with `AttributeError` on a fresh install that
+  resolves typer 0.29. typer is now limited to the tested range, `>=0.27.2,<0.30`.
+- The package ships `py.typed`, so type checkers read its types in projects that import
+  `hostaway_cli`.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
