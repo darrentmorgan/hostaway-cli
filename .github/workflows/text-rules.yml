@@ -1,0 +1,27 @@
+# Written by text_rules.py install (darrentmorgan/personal-agent-skills); --update rewrites it.
+# Em dashes in PR text are rewritten to plain hyphens. Only agent attribution fails.
+name: Text rules
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  text-rules:
+    if: ${{ github.event_name != 'issue_comment' || github.event.issue.pull_request }}
+    runs-on: ${{ vars.CI_RUNNER_JSON && fromJSON(vars.CI_RUNNER_JSON) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - run: python3 -I .text-rules/text_rules.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
