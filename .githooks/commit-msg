@@ -1,0 +1,4 @@
+#!/bin/sh
+# Written by text_rules.py install: rewrites em dashes, and never blocks a commit.
+text_rules="$(git rev-parse --show-toplevel)/.text-rules/text_rules.py"
+if [ -f "$text_rules" ]; then python3 -I "$text_rules" fix-message "$1" || echo "text-rules: could not fix; the commit goes on" >&2; fi
