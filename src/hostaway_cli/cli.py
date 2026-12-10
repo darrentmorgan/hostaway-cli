@@ -16,7 +16,7 @@ import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import date
+from datetime import date, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import MappingProxyType
@@ -120,6 +120,10 @@ EXAMPLES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "calendar": ("hsctl calendar 1001 --start 2027-01-08 --end 2027-01-15",),
         "amenities": ("hsctl amenities", 'hsctl amenities --search "smoke"'),
         "listing-amenities": ("hsctl listing-amenities 1001",),
+        "reservations-created": (
+            "hsctl reservations-created --since 2027-01-01T09:00:00",
+            "hsctl reservations-created --since 2027-01-01 --json",
+        ),
         "reservation-lookup": (
             "hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31",
             "hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31 "
@@ -719,6 +723,73 @@ def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listi
             },
             hints=hints,
         )
+
+    _with_session(run)
+
+
+@_command("reservations-created")
+def reservations_created(
+    since: str = typer.Option(..., "--since", help="ISO date or date-time to search from."),
+    as_json: bool = typer.Option(False, "--json", help="Print a JSON object for another program."),
+) -> None:
+    """List reservation candidates created since a date or time, using only safe fields.
+
+    Hostaway filters by day, not time, and may ignore that filter on older accounts.
+    Results can include earlier reservations or omit reservations that moved during paging.
+    """
+    try:
+        day = datetime.fromisoformat(since).date().isoformat()
+    except ValueError:
+        raise Refusal("--since must be an ISO date or date-time.") from None
+
+    async def run(session: HostawaySession) -> None:
+        rows: list[dict[str, Any]] = []
+        cursor: int | None = None
+        seen: set[int] = set()
+        stopped = "end"
+        for _ in range(MAX_RESERVATION_PAGES):
+            page = await session.search_created_bookings(
+                start_date=day, limit=RESERVATION_PAGE_SIZE, after_id=cursor
+            )
+            if not page:
+                break
+            last_id = page[-1].get("id")
+            if isinstance(last_id, int) and not isinstance(last_id, bool) and last_id in seen:
+                stopped = "repeated_cursor"
+                break
+            for row in page:
+                safe = safe_reservation(row)
+                rows.append(
+                    {
+                        key: value if isinstance(value, str | int | float | bool) else None
+                        for key, value in safe.items()
+                    }
+                )
+            if isinstance(last_id, bool) or not isinstance(last_id, int) or last_id <= 0:
+                stopped = "invalid_cursor"
+                break
+            seen.add(last_id)
+            cursor = last_id
+        else:
+            stopped = "page_limit"
+        notes = [
+            "Hostaway filters by date only; results can precede the supplied time.",
+            "Older Hostaway queries may ignore the creation filter; results can be older.",
+            "Reservations can move between pages while the search runs; results may be incomplete.",
+        ]
+        if stopped != "end":
+            notes.append(f"Pagination stopped at {stopped}; results may be incomplete.")
+        result = {
+            "since": since,
+            "date_filter": day,
+            "pagination": stopped,
+            "notices": notes,
+            "reservations": rows,
+        }
+        if as_json:
+            typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            axi.emit(result)
 
     _with_session(run)
 
