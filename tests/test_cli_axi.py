@@ -13,16 +13,17 @@ from __future__ import annotations
 
 import re
 from importlib.metadata import version
-from typing import Any
+from typing import Any, get_type_hints
 
 import httpx
 import pytest
 import respx
 import typer.main
-from typer.core import TyperGroup
+from typer.core import TyperArgument, TyperGroup, TyperOption
 from typer.testing import CliRunner
 
 from hostaway_cli.cli import app
+from hostaway_cli.export import Channel
 from hostaway_mocks import (
     ACCOUNT_ID,
     cli_env,
@@ -117,6 +118,59 @@ def test_a_missing_argument_is_answered_with_the_usage_and_an_example() -> None:
         "usage: hsctl get <listing_id> [flags]",
         "example: hsctl get 1001",
     ]
+
+
+def test_every_command_describes_its_own_parameters(respx_mock: respx.MockRouter) -> None:
+    group = typer.main.get_command(app)
+    assert isinstance(group, TyperGroup)
+    # Callback annotations are independent of Typer's two parameter type representations.
+    values: dict[Any, str] = {
+        bool: "",
+        str: "str",
+        int: "int",
+        int | None: "int",
+        float: "float",
+        list[str]: "repeatable str",
+        Channel: "airbnb",
+    }
+    for name, command in group.commands.items():
+        result = runner.invoke(app, [name, "--help"])
+        assert result.exit_code == 0, (name, result.exception)
+        assert result.stderr == "", name
+        doc = toon(result.stdout)
+        path = f"hsctl {name}"
+        assert doc["command"] == path
+        assert command.callback is not None
+        annotations = get_type_hints(command.callback)
+        params = command.get_params(typer.Context(command))
+        args = [p for p in params if isinstance(p, TyperArgument)]
+        options = [p for p in params if isinstance(p, TyperOption) and not p.hidden]
+        usage = [f"<{p.name}>" if p.required else f"[<{p.name}>]" for p in args]
+        assert doc["usage"] == " ".join([path, *usage, "[flags]"])
+        assert doc.get("arguments", []) == [
+            {"name": p.name, "required": p.required, "help": p.help} for p in args
+        ], name
+        for row, option in zip(doc["flags"], options, strict=True):
+            flag = "/".join([*option.opts, *option.secondary_opts])
+            assert row["flag"] == flag, name
+            assert row["help"] == option.help, (name, flag)
+            assert option.name is not None
+            value = "" if flag == "--help" else values[annotations[option.name]]
+            assert row["value"] == value, (name, flag)
+            default = "required" if option.required else option.default
+            if default in ("", []):
+                default = None
+            if isinstance(default, Channel):
+                default = default.value
+            assert row["default"] == default, (name, flag)
+            assert type(row["default"]) is type(default), (name, flag)
+    assert not respx_mock.calls
+
+
+def test_root_help_lists_global_flags_and_version_aliases() -> None:
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    assert toon(result.stdout)["flags"] == "--credentials-stdin, --version/-v/-V, --help"
 
 
 def test_command_help_lists_each_flag_with_its_type_and_default() -> None:
