@@ -28,7 +28,7 @@ from typing import Any, NoReturn, get_args, get_origin
 
 import typer
 from toon_format import encode
-from typer._click import Context, HelpFormatter, Parameter
+from typer._click import Context, HelpFormatter
 from typer._click.exceptions import BadParameter, ClickException, NoSuchOption, UsageError
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 from typer.exceptions import Abort
@@ -133,17 +133,14 @@ class Refusal(BadParameter):
 # --- the click classes ------------------------------------------------------
 
 
-def _flag_names(param: Parameter) -> str:
+def _flag_names(param: TyperOption) -> str:
     """How a flag is typed: ``--apply``, ``--available/--blocked``, ``-v/-V/--version``."""
-    names = list(param.opts)
-    if isinstance(param, TyperOption) and param.secondary_opts:
-        names += list(param.secondary_opts)
-    return "/".join(names)
+    return "/".join([*param.opts, *param.secondary_opts])
 
 
-def _value_of(param: Parameter) -> str:
+def _value_of(param: TyperOption) -> str:
     """What a flag takes after it, or nothing for an on/off flag."""
-    if isinstance(param, TyperOption) and param.is_flag:
+    if param.is_flag:
         return ""
     choices, kind = _value_type(param)
     if choices:
@@ -151,7 +148,7 @@ def _value_of(param: Parameter) -> str:
     return "repeatable " + kind if param.multiple else kind
 
 
-def _value_type(param: Parameter) -> tuple[Sequence[Any], str]:
+def _value_type(param: TyperOption) -> tuple[Sequence[Any], str]:
     """The choices a flag accepts, if it is limited to some, and its value's type name.
 
     typer 0.29 dropped click's ``type`` from its parameters and describes each one
@@ -170,7 +167,7 @@ def _value_type(param: Parameter) -> tuple[Sequence[Any], str]:
     return getattr(click_type, "choices", None) or (), getattr(click_type, "name", "text")
 
 
-def _default_of(param: Parameter) -> Any:
+def _default_of(param: TyperOption) -> Any:
     """A flag's default as an agent would type it, ``required``, or null when it has none."""
     if param.required:
         return "required"
@@ -179,38 +176,36 @@ def _default_of(param: Parameter) -> Any:
         return None
     if isinstance(default, str | list | tuple) and not default:
         return None
-    if isinstance(param, TyperOption) and param.is_flag and param.secondary_opts:
+    if param.is_flag and param.secondary_opts:
         # A paired flag left unset means neither half was typed: nothing changes.
         return None
     return cell(getattr(default, "value", default))
 
 
-def _options(command: TyperCommand | TyperGroup, ctx: Context) -> list[TyperOption]:
-    return [
-        param
-        for param in command.get_params(ctx)
-        if isinstance(param, TyperOption) and not param.hidden
-    ]
+def _parameters(ctx: Context) -> tuple[list[TyperArgument], list[TyperOption]]:
+    arguments, options = [], []
+    for param in ctx.command.get_params(ctx):
+        if isinstance(param, TyperArgument):
+            arguments.append(param)
+        elif isinstance(param, TyperOption) and not param.hidden:
+            options.append(param)
+    return arguments, options
 
 
-def _arguments(command: TyperCommand, ctx: Context) -> list[TyperArgument]:
-    return [param for param in command.get_params(ctx) if isinstance(param, TyperArgument)]
-
-
-def usage_line(command: TyperCommand, ctx: Context) -> str:
+def usage_line(
+    path: str, arguments: Sequence[TyperArgument], options: Sequence[TyperOption]
+) -> str:
     """``hsctl set <listing_id> [flags]``: what a call to this command looks like."""
-    pieces = [ctx.command_path]
-    for argument in _arguments(command, ctx):
-        name = f"<{argument.name}>"
-        pieces.append(name if argument.required else f"[{name}]")
-    if _options(command, ctx):
-        pieces.append("[flags]")
-    return " ".join(pieces)
+    args = [f"<{arg.name}>" if arg.required else f"[<{arg.name}>]" for arg in arguments]
+    if options:
+        args.append("[flags]")
+    return " ".join([path, *args])
 
 
-def valid_flags(command: TyperCommand | TyperGroup, ctx: Context) -> str:
+def valid_flags(ctx: Context) -> str:
     """Every flag a command accepts, in one line, for the error that names a wrong one."""
-    return ", ".join(_flag_names(option) for option in _options(command, ctx))
+    _, options = _parameters(ctx)
+    return ", ".join(map(_flag_names, options))
 
 
 def _paragraphs(text: str | None) -> list[str]:
@@ -241,14 +236,15 @@ class AxiCommand(TyperCommand):
 
     def format_help(self, ctx: Context, formatter: HelpFormatter) -> None:
         paragraphs = _paragraphs(self.help)
+        path = ctx.command_path
+        arguments, options = _parameters(ctx)
         data: dict[str, Any] = {
-            "command": ctx.command_path,
+            "command": path,
             "description": paragraphs[0] if paragraphs else "",
-            "usage": usage_line(self, ctx),
+            "usage": usage_line(path, arguments, options),
         }
         if len(paragraphs) > 1:
             data["notes"] = " ".join(paragraphs[1:])
-        arguments = _arguments(self, ctx)
         if arguments:
             data["arguments"] = [
                 {"name": argument.name, "required": argument.required, "help": argument.help}
@@ -261,7 +257,7 @@ class AxiCommand(TyperCommand):
                 "default": _default_of(option),
                 "help": option.help or "",
             }
-            for option in _options(self, ctx)
+            for option in options
         ]
         text = document(data)
         examples = hint_block("examples", _examples(self))
@@ -327,7 +323,7 @@ class AxiGroup(TyperGroup):
             "usage": f"{ctx.command_path} <command> [flags]",
             "description": paragraphs[0] if paragraphs else "",
             "commands": commands,
-            "flags": valid_flags(self, ctx),
+            "flags": valid_flags(ctx),
         }
         hints = [
             f"Run `{ctx.command_path} <command> --help` for one command's flags and examples",
@@ -347,14 +343,14 @@ def usage_error(error: UsageError, *, root: TyperGroup) -> str:
         if error.possibilities:
             message += f"; did you mean {', '.join(sorted(error.possibilities))}?"
         if ctx is not None and isinstance(command, TyperCommand | TyperGroup):
-            hints.append(f"valid flags for `{path}`: {valid_flags(command, ctx)}")
+            hints.append(f"valid flags for `{path}`: {valid_flags(ctx)}")
     elif isinstance(error, BadParameter) and error.param is None and error.param_hint is None:
         message = error.message
     else:
         message = error.format_message()
     if not hints and ctx is not None:
         if isinstance(command, TyperCommand):
-            hints.append(f"usage: {usage_line(command, ctx)}")
+            hints.append(f"usage: {usage_line(path, *_parameters(ctx))}")
             examples = _examples(command)
             if examples:
                 hints.append(f"example: {examples[0]}")
