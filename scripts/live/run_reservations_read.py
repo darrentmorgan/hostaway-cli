@@ -10,8 +10,9 @@ arguments or environment, never printed, never written to a file.
 
 What runs is fixed here, not in the plan. The plan is data, a JSON object:
 
-    {"commit": "<full commit id of this checkout>",
-     "output_dir": "<existing folder outside this checkout>",
+    {"checkout": "<absolute path of a hostaway-cli checkout>",
+     "commit": "<full commit id it must be at>",
+     "output_dir": "<existing folder outside that checkout>",
      "runs": [{"name": "since-2027-01-01", "since": "2027-01-01"}]}
 
 with an optional ``"base_url"`` that may only name a loopback stand-in such as
@@ -19,11 +20,14 @@ with an optional ``"base_url"`` that may only name a loopback stand-in such as
 ``hsctl --credentials-stdin reservations-created --since SINCE --json``, a read; nothing
 else can be asked for.
 
-Before any key is used, the checkout this file sits in must be at the planned commit
-with nothing changed or added, and its ``.venv`` (built with ``uv sync --locked``) must
-import ``hostaway_cli`` from this checkout's ``src`` under ``python -I``. Each run starts
-the CLI through that same interpreter and flag, never a script in ``.venv/bin``, so the
-code that touches a key is the code that was reviewed at that commit.
+Before any key is used, the planned checkout must be at the planned commit with nothing
+changed or added, this file must be byte for byte that checkout's own
+``scripts/live/run_reservations_read.py``, and its ``.venv`` (built with ``uv sync
+--locked``) must import ``hostaway_cli`` from its ``src`` under ``python -I``. Each run
+starts the CLI through that same interpreter and flag, never a script in ``.venv/bin``,
+so the code that touches a key is the code that was reviewed at that commit. The
+checkout comes from the plan, not from where this file is, because a secret store may
+start a private copy of it from a folder of its own.
 
 Each run's standard output, which holds safe reservation fields only, is written to
 ``OUTPUT_DIR/NAME.json`` and its standard error to ``NAME.stderr.txt``, unless either
@@ -46,9 +50,9 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 GIT = "/usr/bin/git"
-CHECKOUT = Path(__file__).resolve().parents[2]
-VENV_PYTHON = CHECKOUT / ".venv" / "bin" / "python"
-PLAN_KEYS = {"commit", "output_dir", "runs", "base_url"}
+RUNNER = Path("scripts") / "live" / "run_reservations_read.py"
+VENV_PYTHON = Path(".venv") / "bin" / "python"
+PLAN_KEYS = {"checkout", "commit", "output_dir", "runs", "base_url"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
 RUN_NAME = re.compile(r"[a-z0-9-]{1,40}")
 LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}/v1")
@@ -57,7 +61,7 @@ RUN_TIMEOUT_SECONDS = 300
 # The receipt's own name, which a run's output files must never take.
 RECEIPT = "receipt"
 # hsctl's entry point, run as ``python -I -c HSCTL ARGS``: the interpreter check_checkout
-# verified imports hostaway_cli from this checkout, and -I keeps the environment, the
+# verified imports hostaway_cli from the checkout, and -I keeps the environment, the
 # user's site folder and the working directory off its import path.
 HSCTL = "import sys; from hostaway_cli.cli import app; sys.exit(app(prog_name='hsctl'))"
 
@@ -67,13 +71,13 @@ def refuse(reason: str) -> NoReturn:
     sys.exit(2)
 
 
-def git(*args: str) -> str:
+def git(checkout: Path, *args: str) -> str:
     try:
         return subprocess.run(
-            [GIT, "-C", str(CHECKOUT), *args], capture_output=True, text=True, check=True
+            [GIT, "-C", str(checkout), *args], capture_output=True, text=True, check=True
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        refuse(f"git could not read this checkout ({args[0]})")
+        refuse(f"git could not read the checkout ({args[0]})")
 
 
 def checked_plan(path: Path) -> dict[str, Any]:
@@ -81,15 +85,21 @@ def checked_plan(path: Path) -> dict[str, Any]:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         refuse("the plan file is missing or is not JSON")
-    if not isinstance(plan, dict) or not {"commit", "output_dir", "runs"} <= set(plan) <= PLAN_KEYS:
-        refuse("the plan is commit, output_dir, runs and an optional base_url")
+    if not isinstance(plan, dict) or not PLAN_KEYS - {"base_url"} <= set(plan) <= PLAN_KEYS:
+        refuse("the plan is checkout, commit, output_dir, runs and an optional base_url")
+    checkout = Path(str(plan["checkout"]))
+    if not checkout.is_absolute() or not checkout.is_dir():
+        refuse("checkout must be an existing absolute folder")
     if not isinstance(plan["commit"], str) or not COMMIT.fullmatch(plan["commit"]):
         refuse("commit must be a full commit id")
     output_dir = Path(str(plan["output_dir"]))
     if not output_dir.is_absolute() or not output_dir.is_dir():
         refuse("output_dir must be an existing absolute folder")
-    if output_dir.resolve() == CHECKOUT or CHECKOUT in output_dir.resolve().parents:
-        refuse("output_dir must be outside this checkout")
+    if (
+        output_dir.resolve() == checkout.resolve()
+        or checkout.resolve() in output_dir.resolve().parents
+    ):
+        refuse("output_dir must be outside the checkout")
     base_url = plan.get("base_url")
     if base_url is not None and not (isinstance(base_url, str) and LOOPBACK.fullmatch(base_url)):
         refuse("base_url may only name a loopback stand-in")
@@ -112,34 +122,46 @@ def checked_plan(path: Path) -> dict[str, Any]:
     return plan
 
 
-def check_checkout(commit: str) -> None:
-    if git("rev-parse", "HEAD") != commit:
-        refuse("this checkout is not at the planned commit")
-    if git("status", "--porcelain", "--untracked-files=all"):
-        refuse("this checkout has changed or added files")
+def check_checkout(checkout: Path, commit: str) -> None:
+    if git(checkout, "rev-parse", "HEAD") != commit:
+        refuse("the checkout is not at the planned commit")
+    if git(checkout, "status", "--porcelain", "--untracked-files=all"):
+        refuse("the checkout has changed or added files")
+    try:
+        same_runner = Path(__file__).read_bytes() == (checkout / RUNNER).read_bytes()
+    except OSError:
+        same_runner = False
+    if not same_runner:
+        refuse(f"this runner is not the checkout's own {RUNNER}")
     try:
         imported = subprocess.run(
-            [str(VENV_PYTHON), "-I", "-c", "import hostaway_cli; print(hostaway_cli.__file__)"],
+            [
+                str(checkout / VENV_PYTHON),
+                "-I",
+                "-c",
+                "import hostaway_cli; print(hostaway_cli.__file__)",
+            ],
             capture_output=True,
             text=True,
             env={"PATH": "/usr/bin:/bin"},
         )
     except OSError:
-        refuse("this checkout has no .venv python")
+        refuse("the checkout has no .venv python")
     where = imported.stdout.strip()
     if (
         imported.returncode != 0
         or not where
-        or (CHECKOUT / "src") not in Path(where).resolve().parents
+        or (checkout / "src") not in Path(where).resolve().parents
     ):
-        refuse("the .venv does not import hostaway_cli from this checkout")
+        refuse("the .venv does not import hostaway_cli from the checkout")
 
 
 def main() -> None:
     if len(sys.argv) != 2:
         refuse("usage: run_reservations_read.py PLAN.json")
     plan = checked_plan(Path(sys.argv[1]))
-    check_checkout(plan["commit"])
+    checkout = Path(plan["checkout"]).resolve()
+    check_checkout(checkout, plan["commit"])
     account_id = os.environ.get("HOSTAWAY_ACCOUNT_ID", "")
     secret_key = os.environ.get("HOSTAWAY_SECRET_KEY", "")
     if not account_id or not secret_key:
@@ -156,7 +178,7 @@ def main() -> None:
     for run in plan["runs"]:
         done = subprocess.run(
             [
-                str(VENV_PYTHON),
+                str(checkout / VENV_PYTHON),
                 "-I",
                 "-c",
                 HSCTL,

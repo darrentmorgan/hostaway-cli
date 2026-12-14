@@ -91,9 +91,10 @@ the only proof a change works. Write the offline test too.
 When the key lives in a secret store that starts one program with the key in that
 program's environment, start `scripts/live/run_reservations_read.py` with
 `/usr/bin/python3 -I` and a plan file, instead of putting the key in a shell. It refuses to
-run unless this checkout is clean at the commit the plan names, passes the key to hsctl on
-stdin only, and runs nothing but `reservations-created`; its docstring gives the plan.
-`tests/test_live_runner.py` runs it against the demo server.
+run unless the checkout the plan names is clean at the plan's commit and holds this same
+runner, so a store may start a private copy of it. It passes the key to hsctl on stdin
+only, and runs nothing but `reservations-created`; its docstring gives the plan.
+`tests/test_live_runner.py` runs a copy of it against the demo server.
 
 ## The safety model is not optional
 

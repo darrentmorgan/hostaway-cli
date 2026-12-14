@@ -1,10 +1,11 @@
 """``scripts/live/run_reservations_read.py`` hands a real key to hsctl on stdin and nowhere else.
 
 The runner exists so that a key a secret store delivers is only ever handled by reviewed
-code at a known commit. These tests run it as a secret store would, against the demo
-kit's fake Hostaway server on loopback, from a scratch git checkout holding a copy of
-this repository's ``src`` and the runner, so each test can commit, change or leave
-that checkout as it needs. The scratch ``.venv`` python writes down, as it exits, how it
+code at a known commit. These tests run it as a secret store would: a private copy of
+the runner, started from a folder of its own, against the demo kit's fake Hostaway
+server on loopback, with a plan naming a scratch git checkout that holds a copy of this
+repository's ``src`` and the runner, so each test can commit, change or leave that
+checkout as it needs. The scratch ``.venv`` python writes down, as it exits, how it
 was started and which ``hostaway_cli.cli`` it ran; its ``bin/hsctl`` is a script the
 runner must never start, since only the python it checked may touch a key.
 """
@@ -123,6 +124,7 @@ def output_dir(tmp_path: Path, checkout: Path) -> Iterator[Path]:
 
 def _plan(checkout: Path, output_dir: Path, sandbox: str) -> dict[str, Any]:
     return {
+        "checkout": str(checkout),
         "commit": _git(checkout, "rev-parse", "HEAD"),
         "output_dir": str(output_dir),
         "base_url": sandbox,
@@ -134,13 +136,23 @@ def _plan_file(output_dir: Path) -> Path:
     return output_dir.parent / "plan.json"
 
 
+def _runner_copy(checkout: Path, output_dir: Path) -> Path:
+    """The runner as a secret store starts it: a private copy outside the checkout."""
+    copy = output_dir.parent / "secret-run" / RUNNER.name
+    if not copy.exists():
+        copy.parent.mkdir()
+        shutil.copy2(checkout / RUNNER, copy)
+    return copy
+
+
 def _run(
     checkout: Path, plan: dict[str, Any] | None, output_dir: Path, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
     if plan is not None:
         _plan_file(output_dir).write_text(json.dumps(plan), encoding="utf-8")
+    runner = _runner_copy(checkout, output_dir)
     return subprocess.run(
-        [sys.executable, "-I", str(checkout / RUNNER), str(_plan_file(output_dir))],
+        [sys.executable, "-I", str(runner), str(_plan_file(output_dir))],
         capture_output=True,
         text=True,
         env={"PATH": "/usr/bin:/bin", **KEYS},
@@ -199,6 +211,7 @@ def test_the_runner_reads_reservations_with_the_keys_on_stdin_alone(
     ("change", "reason"),
     [
         ({"base_url": "https://example.invalid/v1"}, "loopback"),
+        ({"checkout": "."}, "checkout must be"),
         ({"args": ["set", "1001", "--apply"]}, "the plan is"),
         ({"runs": [{"name": "since", "since": "2026-12-01", "args": "--apply"}]}, "each run"),
         ({"commit": "0" * 40}, "planned commit"),
@@ -251,6 +264,19 @@ def test_the_runner_starts_nothing_when_the_checkout_has_an_added_file(
 
     assert done.returncode == 2
     assert "changed or added" in done.stderr
+    assert _nothing_started(checkout, output_dir)
+
+
+def test_the_runner_starts_nothing_when_it_is_not_the_checkouts_own(
+    sandbox: str, checkout: Path, output_dir: Path
+) -> None:
+    runner = _runner_copy(checkout, output_dir)
+    runner.write_text(runner.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+    done = _run(checkout, _plan(checkout, output_dir, sandbox), output_dir)
+
+    assert done.returncode == 2
+    assert "not the checkout's own" in done.stderr
     assert _nothing_started(checkout, output_dir)
 
 
