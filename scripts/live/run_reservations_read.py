@@ -72,9 +72,15 @@ def refuse(reason: str) -> NoReturn:
 
 
 def git(checkout: Path, *args: str) -> str:
+    # git gets no variable of this process, so neither git nor a program the checkout's
+    # own git config makes it start, such as an fsmonitor hook, is handed a key.
     try:
         return subprocess.run(
-            [GIT, "-C", str(checkout), *args], capture_output=True, text=True, check=True
+            [GIT, "-C", str(checkout), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"PATH": "/usr/bin:/bin"},
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         refuse(f"git could not read the checkout ({args[0]})")
@@ -123,6 +129,11 @@ def checked_plan(path: Path) -> dict[str, Any]:
 
 
 def check_checkout(checkout: Path, commit: str) -> None:
+    # A folder git ignores, such as build/, inside a clean checkout passes the commit and
+    # status checks while holding files no commit has.
+    top = git(checkout, "rev-parse", "--show-toplevel")
+    if not top or Path(top).resolve() != checkout:
+        refuse("checkout must be the top folder of a git checkout")
     if git(checkout, "rev-parse", "HEAD") != commit:
         refuse("the checkout is not at the planned commit")
     if git(checkout, "status", "--porcelain", "--untracked-files=all"):

@@ -13,6 +13,7 @@ runner must never start, since only the python it checked may touch a key.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import site
 import subprocess
@@ -71,24 +72,10 @@ def _git(checkout: Path, *args: str) -> str:
 def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A committed scratch checkout with the runner, ``src`` and a recording ``.venv``."""
     root = tmp_path_factory.mktemp("checkout")
-    shutil.copytree(REPO_ROOT / "src", root / "src", ignore=shutil.ignore_patterns("__pycache__"))
-    (root / RUNNER).parent.mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / RUNNER, root / RUNNER)
-    (root / ".gitignore").write_text(".venv/\n__pycache__/\n", encoding="utf-8")
+    venv_site = _copy_project(REPO_ROOT, root)
+    shutil.copy2(REPO_ROOT / ".gitignore", root / ".gitignore")
     venv = root / ".venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-    python = venv / "bin" / "python"
-    venv_site = subprocess.run(
-        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    # The scratch src first, then this environment's packages for hsctl's dependencies.
-    (Path(venv_site) / "scratch.pth").write_text(
-        "\n".join([str(root / "src"), *site.getsitepackages()]) + "\n", encoding="utf-8"
-    )
-    (Path(venv_site) / "record.pth").write_text(
+    (venv_site / "record.pth").write_text(
         RECORD_START.format(starts=str(_starts_file(root))), encoding="utf-8"
     )
     hsctl = venv / "bin" / "hsctl"
@@ -100,6 +87,33 @@ def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
         root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "x"
     )
     return root
+
+
+def _copy_project(source: Path, root: Path) -> Path:
+    """Copy ``src`` and the runner into ``root`` with a ``.venv`` that imports that ``src``.
+
+    Answers the ``.venv``'s site-packages folder.
+    """
+    shutil.copytree(source / "src", root / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    (root / RUNNER).parent.mkdir(parents=True)
+    shutil.copy2(source / RUNNER, root / RUNNER)
+    venv = root / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    venv_site = subprocess.run(
+        [
+            str(venv / "bin" / "python"),
+            "-c",
+            "import sysconfig; print(sysconfig.get_path('purelib'))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    # The copied src first, then this environment's packages for hsctl's dependencies.
+    (Path(venv_site) / "scratch.pth").write_text(
+        "\n".join([str(root / "src"), *site.getsitepackages()]) + "\n", encoding="utf-8"
+    )
+    return Path(venv_site)
 
 
 def _starts_file(checkout: Path) -> Path:
@@ -265,6 +279,43 @@ def test_the_runner_starts_nothing_when_the_checkout_has_an_added_file(
     assert done.returncode == 2
     assert "changed or added" in done.stderr
     assert _nothing_started(checkout, output_dir)
+
+
+def test_the_runner_starts_nothing_for_an_ignored_folder_inside_a_clean_checkout(
+    sandbox: str, checkout: Path, output_dir: Path
+) -> None:
+    # build/ is in the project's .gitignore, so git status shows nothing it holds.
+    inner = checkout / "build" / "checkout"
+    _copy_project(checkout, inner)
+    plan = _plan(checkout, output_dir, sandbox) | {"checkout": str(inner)}
+    try:
+        done = _run(checkout, plan, output_dir)
+    finally:
+        shutil.rmtree(checkout / "build")
+
+    assert done.returncode == 2
+    assert "top folder" in done.stderr
+    assert _nothing_started(checkout, output_dir)
+
+
+def test_the_runner_hands_git_no_key(sandbox: str, checkout: Path, output_dir: Path) -> None:
+    # A checkout's own git config can make git status start a program, here an fsmonitor
+    # hook, which is handed git's environment.
+    seen = output_dir.parent / "fsmonitor-env.txt"
+    hook = output_dir.parent / "fsmonitor.sh"
+    hook.write_text(f"#!/bin/sh\nenv > {shlex.quote(str(seen))}\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _git(checkout, "config", "core.fsmonitor", shlex.quote(str(hook)))
+    try:
+        done = _run(checkout, _plan(checkout, output_dir, sandbox), output_dir)
+    finally:
+        _git(checkout, "config", "--unset", "core.fsmonitor")
+
+    assert done.returncode == 0, done.stderr
+    handed = seen.read_text(encoding="utf-8")
+    assert "HOSTAWAY_" not in handed
+    assert ACCOUNT_ID not in handed
+    assert SECRET_KEY not in handed
 
 
 def test_the_runner_starts_nothing_when_it_is_not_the_checkouts_own(
