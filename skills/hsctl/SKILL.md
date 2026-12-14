@@ -43,8 +43,10 @@ hsctl reservation-lookup --departure-start 2027-01-01 --departure-end 2027-01-31
 hsctl reservations-created --since 2027-01-01T09:00:00 --json
 ```
 
-The created-reservations command returns candidates, not an exact audit: Hostaway filters by
-day, may ignore the filter on older accounts, and pagination can miss changing reservations.
+The created-reservations command lists reservations booked on or after the UTC day of
+`--since`, each with its `reservationDate` in UTC. When Hostaway ignores its creation filter,
+`hsctl` leaves out the older reservations and a notice says so; reservations with no booking date
+are left out and counted too. Filtering is by day, and pagination can miss changing reservations.
 Always read its notices and pagination status.
 
 A reservation shows only its safe fields. Guest name, email, phone and address are never
