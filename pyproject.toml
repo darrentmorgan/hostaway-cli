@@ -55,7 +55,7 @@ packages = ["src/hostaway_cli"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "scripts/demo"]
+src = ["src", "tests", "scripts/demo", "scripts/live"]
 extend-exclude = [".text-rules"]
 
 [tool.ruff.lint]
@@ -77,7 +77,7 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.11"
-files = ["src", "tests", "scripts/demo"]
+files = ["src", "tests", "scripts/demo", "scripts/live"]
 mypy_path = "tests:scripts/demo"
 strict = true
 warn_unreachable = true
