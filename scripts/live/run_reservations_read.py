@@ -30,11 +30,14 @@ checkout comes from the plan, not from where this file is, because a secret stor
 start a private copy of it from a folder of its own.
 
 Each run's standard output, which holds safe reservation fields only, is written to
-``OUTPUT_DIR/NAME.json`` and its standard error to ``NAME.stderr.txt``, unless either
-holds a key; ``receipt.json`` records every run.
+``OUTPUT_DIR/NAME.json`` and its standard error to ``NAME.stderr.txt``, with the account
+ID replaced by ``(account)`` wherever it appears: Hostaway's Airbnb reservation IDs
+begin with it. Neither is written when either holds the secret key. ``receipt.json``
+records every run, with how many times the account ID was replaced.
 
-Exit status: 0 when every run exited 0, 1 when one did not or printed a key, 2 when the
-plan or the checkout was refused and nothing ran. Runs under the system Python 3.9.
+Exit status: 0 when every run exited 0, 1 when one did not or printed the secret key, 2
+when the plan or the checkout was refused and nothing ran. Runs under the system Python
+3.9.
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ MOST_RUNS = 4
 RUN_TIMEOUT_SECONDS = 300
 # The receipt's own name, which a run's output files must never take.
 RECEIPT = "receipt"
+ACCOUNT_MASK = "(account)"
 # hsctl's entry point, run as ``python -I -c HSCTL ARGS``: the interpreter check_checkout
 # verified imports hostaway_cli from the checkout, and -I keeps the environment, the
 # user's site folder and the working directory off its import path.
@@ -167,6 +171,34 @@ def check_checkout(checkout: Path, commit: str) -> None:
         refuse("the .venv does not import hostaway_cli from the checkout")
 
 
+def masked(text: str, account_id: str) -> str:
+    """``text`` with ``account_id`` replaced by ACCOUNT_MASK, still JSON if it was JSON.
+
+    A plain replacement inside a JSON number would leave text no JSON reader takes, so
+    JSON output is masked value by value, a number that holds the ID becoming a string.
+    """
+    if account_id not in text:
+        return text
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return text.replace(account_id, ACCOUNT_MASK)
+    return json.dumps(_masked_value(document, account_id), ensure_ascii=False, indent=2) + "\n"
+
+
+def _masked_value(value: Any, account_id: str) -> Any:
+    if isinstance(value, dict):
+        return {
+            _masked_value(key, account_id): _masked_value(item, account_id)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_masked_value(item, account_id) for item in value]
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return value
+    return str(value).replace(account_id, ACCOUNT_MASK) if account_id in str(value) else value
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         refuse("usage: run_reservations_read.py PLAN.json")
@@ -206,22 +238,23 @@ def main() -> None:
             cwd=str(output_dir),
             timeout=RUN_TIMEOUT_SECONDS,
         )
-        printed_key = any(
-            key in done.stdout or key in done.stderr for key in (account_id, secret_key)
-        )
+        withheld = secret_key in done.stdout or secret_key in done.stderr
         entry: dict[str, Any] = {
             "name": run["name"],
             "since": run["since"],
             "exit": done.returncode,
-            "printed_key": printed_key,
+            "withheld": withheld,
+            "account_id_masked": done.stdout.count(account_id) + done.stderr.count(account_id),
         }
-        if not printed_key:
-            (output_dir / f"{run['name']}.json").write_text(done.stdout, encoding="utf-8")
-            (output_dir / f"{run['name']}.stderr.txt").write_text(done.stderr, encoding="utf-8")
-            entry["stdout_sha256"] = hashlib.sha256(done.stdout.encode()).hexdigest()
+        if not withheld:
+            stdout = masked(done.stdout, account_id)
+            stderr = masked(done.stderr, account_id)
+            (output_dir / f"{run['name']}.json").write_text(stdout, encoding="utf-8")
+            (output_dir / f"{run['name']}.stderr.txt").write_text(stderr, encoding="utf-8")
+            entry["stdout_sha256"] = hashlib.sha256(stdout.encode()).hexdigest()
         receipt["runs"].append(entry)
     (output_dir / f"{RECEIPT}.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
-    failed = [entry for entry in receipt["runs"] if entry["exit"] != 0 or entry["printed_key"]]
+    failed = [entry for entry in receipt["runs"] if entry["exit"] != 0 or entry["withheld"]]
     sys.exit(1 if failed else 0)
 
 

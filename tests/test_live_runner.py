@@ -12,6 +12,7 @@ runner must never start, since only the python it checked may touch a key.
 
 from __future__ import annotations
 
+import copy
 import json
 import shlex
 import shutil
@@ -49,17 +50,47 @@ READ_ARGS = ["--credentials-stdin", "reservations-created", "--since", "2026-12-
 
 
 @pytest.fixture(scope="module")
-def sandbox() -> Iterator[str]:
-    """The demo server running on a free port, as its base URL."""
+def demo_server() -> Iterator[fake_hostaway.DemoServer]:
+    """The demo server running on a free port."""
     server = fake_hostaway.make_server(port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield fake_hostaway.base_url(server)
+        yield server
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def sandbox(demo_server: fake_hostaway.DemoServer) -> str:
+    """The demo server's base URL."""
+    return fake_hostaway.base_url(demo_server)
+
+
+@contextmanager
+def _also_booked(
+    server: fake_hostaway.DemoServer, reference: str, booking_id: int = 7003
+) -> Iterator[None]:
+    """The demo account with one more Airbnb booking, made after 2026-12-01, for a while.
+
+    ``reference`` is its reservationId and channelReservationId, which Hostaway gives
+    the same value for an Airbnb booking.
+    """
+    booking = copy.deepcopy(server.account.reservations[-1])
+    booking.update(
+        id=booking_id,
+        reservationId=reference,
+        channelReservationId=reference,
+        channelName="airbnbOfficial",
+        reservationDate="2026-12-04 09:12:30",
+    )
+    server.account.reservations.append(booking)
+    try:
+        yield
+    finally:
+        server.account.reservations.remove(booking)
 
 
 def _git(checkout: Path, *args: str) -> str:
@@ -202,7 +233,7 @@ def test_the_runner_reads_reservations_with_the_keys_on_stdin_alone(
     doc = json.loads((output_dir / "since-2026-12-01.json").read_text(encoding="utf-8"))
     assert [row["id"] for row in doc["reservations"]] == [7002]
     receipt = json.loads((output_dir / "receipt.json").read_text(encoding="utf-8"))
-    assert [(run["name"], run["exit"], run["printed_key"]) for run in receipt["runs"]] == [
+    assert [(run["name"], run["exit"], run["withheld"]) for run in receipt["runs"]] == [
         ("since-2026-12-01", 0, False)
     ]
     [started] = _cli_starts(checkout)
@@ -219,6 +250,48 @@ def test_the_runner_reads_reservations_with_the_keys_on_stdin_alone(
         text = written.read_text(encoding="utf-8")
         assert ACCOUNT_ID not in text, written.name
         assert SECRET_KEY not in text, written.name
+
+
+def test_the_runner_writes_the_account_id_masked(
+    demo_server: fake_hostaway.DemoServer, sandbox: str, checkout: Path, output_dir: Path
+) -> None:
+    # Hostaway's documented Airbnb reservation ID begins with the account ID, such as
+    # 10450-40160-thread313906227-9586017324 on account 10450. A booking's own number
+    # can hold the account ID's digits too, and must stay readable as JSON when masked.
+    reference = f"{ACCOUNT_ID}-1004-thread313906227-9586017324"
+    with _also_booked(demo_server, reference, booking_id=14242420):
+        done = _run(checkout, _plan(checkout, output_dir, sandbox), output_dir)
+
+    assert done.returncode == 0, done.stderr
+    doc = json.loads((output_dir / "since-2026-12-01.json").read_text(encoding="utf-8"))
+    assert [
+        (row["id"], row["reservationId"], row["channelReservationId"])
+        for row in doc["reservations"]
+    ] == [
+        (7002, "HA-7002", "DEMOBOOKING02"),
+        (
+            "1(account)0",
+            "(account)-1004-thread313906227-9586017324",
+            "(account)-1004-thread313906227-9586017324",
+        ),
+    ]
+    receipt = json.loads((output_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert [(run["withheld"], run["account_id_masked"]) for run in receipt["runs"]] == [(False, 3)]
+    for written in output_dir.iterdir():
+        assert ACCOUNT_ID not in written.read_text(encoding="utf-8"), written.name
+
+
+def test_the_runner_writes_nothing_of_a_run_that_printed_the_secret_key(
+    demo_server: fake_hostaway.DemoServer, sandbox: str, checkout: Path, output_dir: Path
+) -> None:
+    with _also_booked(demo_server, SECRET_KEY):
+        done = _run(checkout, _plan(checkout, output_dir, sandbox), output_dir)
+
+    assert done.returncode == 1
+    assert sorted(written.name for written in output_dir.iterdir()) == ["receipt.json"]
+    receipt = json.loads((output_dir / "receipt.json").read_text(encoding="utf-8"))
+    assert [(run["exit"], run["withheld"]) for run in receipt["runs"]] == [(0, True)]
+    assert SECRET_KEY not in (output_dir / "receipt.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
