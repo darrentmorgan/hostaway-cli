@@ -42,7 +42,7 @@ the typer range in `pyproject.toml`, move the version in that line and in
 `.github/workflows/ci.yml` with it.
 
 `uv run ruff format .` writes the formatting the second line only checks. mypy is
-`strict = true` over `src`, `tests` and `scripts/demo`: a new module arrives fully
+`strict = true` over `src`, `tests`, `scripts/demo` and `scripts/live`: a new module arrives fully
 annotated or not at all.
 
 ## Tests
@@ -87,6 +87,14 @@ You need your own account, your own secret in the environment, and the knowledge
 live test costs a request and can leave a mark. **CI never sets `HOSTAWAY_LIVE_TESTS`**,
 so a live test can neither pass nor fail a pull request — which means a live test is never
 the only proof a change works. Write the offline test too.
+
+When the key lives in a secret store that starts one program with the key in that
+program's environment, start `scripts/live/run_reservations_read.py` with
+`/usr/bin/python3 -I` and a plan file, instead of putting the key in a shell. It refuses to
+run unless the checkout the plan names is clean at the plan's commit and holds this same
+runner, so a store may start a private copy of it. It passes the key to hsctl on stdin
+only, and runs nothing but `reservations-created`; its docstring gives the plan.
+`tests/test_live_runner.py` runs a copy of it against the demo server.
 
 ## The safety model is not optional
 

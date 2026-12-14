@@ -10,18 +10,26 @@ until somebody puts it in ``SAFE_RESERVATION_FIELDS`` on purpose.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, date, datetime
 from typing import Any
 
 __all__ = [
+    "BOOKING_DATE_FIELD",
     "RESERVATION_IDENTITY_FIELDS",
     "SAFE_RESERVATION_FIELDS",
+    "booking_day",
     "reservation_identities",
     "safe_reservation",
 ]
 
+# When the reservation was booked, as Hostaway documents it on the reservation
+# object: ``Y-m-d H:i:s`` in UTC, the zone Hostaway keeps every time in.
+BOOKING_DATE_FIELD = "reservationDate"
+
 # The fixed allowlist of reservation fields the CLI prints: the identifiers that
-# name the stay, where and when it is, and what it is worth.  Guest name, email,
-# phone and address are deliberately not here, and nothing personal may be added.
+# name the stay, where and when it is, when it was booked, and what it is worth.
+# Guest name, email, phone and address are deliberately not here, and nothing
+# personal may be added.
 SAFE_RESERVATION_FIELDS: tuple[str, ...] = (
     "id",
     "reservationId",
@@ -31,6 +39,7 @@ SAFE_RESERVATION_FIELDS: tuple[str, ...] = (
     "listingName",
     "arrivalDate",
     "departureDate",
+    BOOKING_DATE_FIELD,
     "status",
     "totalPrice",
     "currency",
@@ -47,6 +56,24 @@ def safe_reservation(booking: Mapping[str, Any]) -> dict[str, Any]:
     field Hostaway left empty from one this projection dropped.
     """
     return {field: booking.get(field) for field in SAFE_RESERVATION_FIELDS}
+
+
+def booking_day(booking: Mapping[str, Any]) -> date | None:
+    """The UTC day this reservation was booked, or ``None`` when it carries none.
+
+    A value with a zone is moved to UTC first; one without is UTC already. A value
+    that is not a readable date or time counts as no booking date, never as a guess.
+    """
+    value = booking.get(BOOKING_DATE_FIELD)
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
+    return moment.date()
 
 
 # The three fields any one reservation can be named by: Hostaway's own ID, the

@@ -17,7 +17,7 @@ import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
 from types import MappingProxyType
@@ -64,6 +64,7 @@ from hostaway_cli.models import MAX_PAGE_LIMIT
 from hostaway_cli.payloads import LISTING_FIELD_WIRE_NAMES
 from hostaway_cli.reservations import (
     SAFE_RESERVATION_FIELDS,
+    booking_day,
     reservation_identities,
     safe_reservation,
 )
@@ -739,27 +740,41 @@ def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listi
 
 @_command("reservations-created")
 def reservations_created(
-    since: str = typer.Option(..., "--since", help="ISO date or date-time to search from."),
+    since: str = typer.Option(
+        ...,
+        "--since",
+        help="ISO date or date-time to search from; one without a zone is read as UTC.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print a JSON object for another program."),
 ) -> None:
-    """List reservation candidates created since a date or time, using only safe fields.
+    """List reservations booked since a date or time, using only safe fields.
 
-    Hostaway filters by day, not time, and may ignore that filter on older accounts.
-    Results can include earlier reservations or omit reservations that moved during paging.
+    Each reservation carries its booking date, reservationDate, in UTC. Reservations booked
+    before the day of --since are left out, also when Hostaway ignores its creation filter.
+    Results can include earlier reservations that day or omit reservations that moved during paging.
     """
     try:
-        day = datetime.fromisoformat(since).date().isoformat()
+        moment = datetime.fromisoformat(since)
     except ValueError:
         raise Refusal("--since must be an ISO date or date-time.") from None
+    # Hostaway keeps every time in UTC, so the day searched from is the UTC day of --since.
+    # The day in the zone --since was written in can be a day later, and would leave out a
+    # reservation booked after --since whose UTC day is still the day before.
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
+    day = moment.date()
 
     async def run(session: HostawaySession) -> None:
         rows: list[dict[str, Any]] = []
+        returned = 0
+        booked_before = 0
+        undated = 0
         cursor: int | None = None
         seen: set[int] = set()
         stopped = "end"
         for _ in range(MAX_RESERVATION_PAGES):
             page = await session.search_created_bookings(
-                start_date=day, limit=RESERVATION_PAGE_SIZE, after_id=cursor
+                start_date=day.isoformat(), limit=RESERVATION_PAGE_SIZE, after_id=cursor
             )
             if not page:
                 break
@@ -768,6 +783,14 @@ def reservations_created(
                 stopped = "repeated_cursor"
                 break
             for row in page:
+                returned += 1
+                booked = booking_day(row)
+                if booked is None:
+                    undated += 1
+                    continue
+                if booked < day:
+                    booked_before += 1
+                    continue
                 safe = safe_reservation(row)
                 rows.append(
                     {
@@ -782,16 +805,25 @@ def reservations_created(
             cursor = last_id
         else:
             stopped = "page_limit"
-        notes = [
-            "Hostaway filters by date only; results can precede the supplied time.",
-            "Older Hostaway queries may ignore the creation filter; results can be older.",
-            "Reservations can move between pages while the search runs; results may be incomplete.",
-        ]
+        notes = ["Hostaway filters by date only; results can precede the supplied time."]
+        if booked_before:
+            notes.append(
+                f"Hostaway ignored the creation filter; hsctl left out {booked_before} of the "
+                f"{returned} reservations it returned as booked before {day}."
+            )
+        if undated:
+            notes.append(
+                f"hsctl left out {undated} of the {returned} reservations Hostaway returned "
+                "as carrying no readable booking date."
+            )
+        notes.append(
+            "Reservations can move between pages while the search runs; results may be incomplete."
+        )
         if stopped != "end":
             notes.append(f"Pagination stopped at {stopped}; results may be incomplete.")
         result = {
             "since": since,
-            "date_filter": day,
+            "date_filter": day.isoformat(),
             "pagination": stopped,
             "notices": notes,
             "reservations": rows,
