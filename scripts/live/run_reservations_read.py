@@ -15,15 +15,19 @@ What runs is fixed here, not in the plan. The plan is data, a JSON object:
      "runs": [{"name": "since-2027-01-01", "since": "2027-01-01"}]}
 
 with an optional ``"base_url"`` that may only name a loopback stand-in such as
-``scripts/demo/fake_hostaway.py``. Each run is ``hsctl --credentials-stdin
-reservations-created --since SINCE --json``, a read; nothing else can be asked for.
+``scripts/demo/fake_hostaway.py``. Run names are unique and never ``receipt``. Each run is
+``hsctl --credentials-stdin reservations-created --since SINCE --json``, a read; nothing
+else can be asked for.
 
 Before any key is used, the checkout this file sits in must be at the planned commit
 with nothing changed or added, and its ``.venv`` (built with ``uv sync --locked``) must
-import ``hostaway_cli`` from this checkout's ``src``, so the code that touches a key is
-the code that was reviewed at that commit. Each run's standard output, which holds safe
-reservation fields only, is written to ``OUTPUT_DIR/NAME.json`` and its standard error to
-``NAME.stderr.txt``, unless either holds a key; ``receipt.json`` records every run.
+import ``hostaway_cli`` from this checkout's ``src`` under ``python -I``. Each run starts
+the CLI through that same interpreter and flag, never a script in ``.venv/bin``, so the
+code that touches a key is the code that was reviewed at that commit.
+
+Each run's standard output, which holds safe reservation fields only, is written to
+``OUTPUT_DIR/NAME.json`` and its standard error to ``NAME.stderr.txt``, unless either
+holds a key; ``receipt.json`` records every run.
 
 Exit status: 0 when every run exited 0, 1 when one did not or printed a key, 2 when the
 plan or the checkout was refused and nothing ran. Runs under the system Python 3.9.
@@ -43,13 +47,19 @@ from typing import Any, NoReturn
 
 GIT = "/usr/bin/git"
 CHECKOUT = Path(__file__).resolve().parents[2]
-VENV_BIN = CHECKOUT / ".venv" / "bin"
+VENV_PYTHON = CHECKOUT / ".venv" / "bin" / "python"
 PLAN_KEYS = {"commit", "output_dir", "runs", "base_url"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
 RUN_NAME = re.compile(r"[a-z0-9-]{1,40}")
 LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}/v1")
 MOST_RUNS = 4
 RUN_TIMEOUT_SECONDS = 300
+# The receipt's own name, which a run's output files must never take.
+RECEIPT = "receipt"
+# hsctl's entry point, run as ``python -I -c HSCTL ARGS``: the interpreter check_checkout
+# verified imports hostaway_cli from this checkout, and -I keeps the environment, the
+# user's site folder and the working directory off its import path.
+HSCTL = "import sys; from hostaway_cli.cli import app; sys.exit(app(prog_name='hsctl'))"
 
 
 def refuse(reason: str) -> NoReturn:
@@ -58,13 +68,19 @@ def refuse(reason: str) -> NoReturn:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(
-        [GIT, "-C", str(CHECKOUT), *args], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    try:
+        return subprocess.run(
+            [GIT, "-C", str(CHECKOUT), *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        refuse(f"git could not read this checkout ({args[0]})")
 
 
 def checked_plan(path: Path) -> dict[str, Any]:
-    plan = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        refuse("the plan file is missing or is not JSON")
     if not isinstance(plan, dict) or not {"commit", "output_dir", "runs"} <= set(plan) <= PLAN_KEYS:
         refuse("the plan is commit, output_dir, runs and an optional base_url")
     if not isinstance(plan["commit"], str) or not COMMIT.fullmatch(plan["commit"]):
@@ -80,11 +96,15 @@ def checked_plan(path: Path) -> dict[str, Any]:
     runs = plan["runs"]
     if not isinstance(runs, list) or not 1 <= len(runs) <= MOST_RUNS:
         refuse(f"runs must list one to {MOST_RUNS} runs")
+    names: set[str] = set()
     for run in runs:
         if not isinstance(run, dict) or set(run) != {"name", "since"}:
             refuse("each run is a name and a since")
         if not isinstance(run["name"], str) or not RUN_NAME.fullmatch(run["name"]):
             refuse("a run name is lowercase letters, digits and hyphens")
+        if run["name"] in names or run["name"] == RECEIPT:
+            refuse(f"run names must be unique and never {RECEIPT}")
+        names.add(run["name"])
         try:
             datetime.datetime.fromisoformat(run["since"])
         except (TypeError, ValueError):
@@ -97,14 +117,21 @@ def check_checkout(commit: str) -> None:
         refuse("this checkout is not at the planned commit")
     if git("status", "--porcelain", "--untracked-files=all"):
         refuse("this checkout has changed or added files")
-    imported = subprocess.run(
-        [str(VENV_BIN / "python"), "-I", "-c", "import hostaway_cli; print(hostaway_cli.__file__)"],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin"},
-    )
-    package = Path(imported.stdout.strip()).resolve()
-    if imported.returncode != 0 or (CHECKOUT / "src") not in package.parents:
+    try:
+        imported = subprocess.run(
+            [str(VENV_PYTHON), "-I", "-c", "import hostaway_cli; print(hostaway_cli.__file__)"],
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    except OSError:
+        refuse("this checkout has no .venv python")
+    where = imported.stdout.strip()
+    if (
+        imported.returncode != 0
+        or not where
+        or (CHECKOUT / "src") not in Path(where).resolve().parents
+    ):
         refuse("the .venv does not import hostaway_cli from this checkout")
 
 
@@ -129,7 +156,10 @@ def main() -> None:
     for run in plan["runs"]:
         done = subprocess.run(
             [
-                str(VENV_BIN / "hsctl"),
+                str(VENV_PYTHON),
+                "-I",
+                "-c",
+                HSCTL,
                 "--credentials-stdin",
                 "reservations-created",
                 "--since",
@@ -157,7 +187,7 @@ def main() -> None:
             (output_dir / f"{run['name']}.stderr.txt").write_text(done.stderr, encoding="utf-8")
             entry["stdout_sha256"] = hashlib.sha256(done.stdout.encode()).hexdigest()
         receipt["runs"].append(entry)
-    (output_dir / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    (output_dir / f"{RECEIPT}.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     failed = [entry for entry in receipt["runs"] if entry["exit"] != 0 or entry["printed_key"]]
     sys.exit(1 if failed else 0)
 
