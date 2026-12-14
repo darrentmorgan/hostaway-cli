@@ -324,6 +324,7 @@ def reservation(
         "listingName": listing_name,
         "arrivalDate": arrival_date,
         "departureDate": departure_date,
+        "reservationDate": "2026-07-01 06:12:40",
         "status": "new",
         "totalPrice": 1375.0,
         "currency": "AUD",

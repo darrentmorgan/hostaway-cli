@@ -185,11 +185,16 @@ reservations by their Hostaway or channel ID. It prints a table of the safe fiel
 and a total per currency; `--fields` picks columns among the safe fields only, and `--json`
 prints them as JSON for another program.
 
-`reservations-created --since` returns safe-field candidates from Hostaway's creation-date
-filter, with pagination and notices in both TOON and JSON. Hostaway filters by day, so results
-may precede a supplied time; older account queries may ignore the filter entirely. Changes
-during pagination can omit rows. The command stops after 20 pages or a bad cursor and reports
-that results may be incomplete. Treat the output as candidates, not an exact time-based audit.
+`reservations-created --since` lists the reservations booked on or after the day of `--since`,
+each with its booking date (`reservationDate`, which Hostaway keeps in UTC), with pagination and
+notices in both TOON and JSON. A `--since` with a zone is read as its UTC day, and one without a
+zone as UTC already. Hostaway is asked for its creation-date filter, but an account still on
+Hostaway's previous reservations list query ignores that filter and returns every reservation,
+so `hsctl` leaves out each one booked before that day and adds a notice saying Hostaway ignored
+the filter and how many it left out. A reservation with no readable booking date is left out
+and counted in a notice too. Filtering is by day, so results may precede a supplied time, and
+changes during pagination can omit rows. The command stops after 20 pages or a bad cursor and
+reports that results may be incomplete.
 
 ### Safe reservation fields
 
@@ -204,6 +209,7 @@ puts it there on purpose.
 | Identity | `id`, `reservationId`, `channelReservationId`, `channelName` |
 | Listing | `listingMapId`, `listingName` |
 | Stay | `arrivalDate`, `departureDate`, `status` |
+| Booked | `reservationDate` |
 | Money | `totalPrice`, `currency`, `currencyCode`, `paymentStatus` |
 
 Guest name, guest email, phone and guest address are deliberately absent and must not be added.

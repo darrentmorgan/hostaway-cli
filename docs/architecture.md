@@ -88,8 +88,8 @@ These are plain modules: data in, data out, no HTTP and no terminal.
   fields and markups from the file `HSCTL_CONFIG` names. It holds no operator values, and
   a missing file is an error rather than a fallback (`docs/adr/0002`).
 - `src/hostaway_cli/reservations.py` — `SAFE_RESERVATION_FIELDS`, the allowlist of
-  reservation fields a terminal is allowed to show. Guest name, email, phone and address
-  are absent by design.
+  reservation fields a terminal is allowed to show, and `booking_day`, the UTC day a
+  reservation was booked. Guest name, email, phone and address are absent by design.
 - `src/hostaway_cli/export.py` — the channel a listing can be pushed to, and the call that
   pushes it. A save is not an export.
 - `src/hostaway_cli/doctor.py` — the offline checks behind `hsctl doctor`. Nothing here

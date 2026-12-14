@@ -47,6 +47,7 @@ def test_reservation_lookup_prints_only_the_safe_reservation_fields(
             "listingName": "Villa Saka",
             "arrivalDate": "2026-07-01",
             "departureDate": "2026-07-05",
+            "reservationDate": "2026-07-01 06:12:40",
             "status": "new",
             "totalPrice": 1375.0,
             "currency": "AUD",
