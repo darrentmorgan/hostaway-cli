@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from hostaway_cli.errors import HostawayProtocolError
+from hostaway_cli._envelope import readable_rows
 
 RESERVATIONS = "/reservations"
 
@@ -64,6 +64,9 @@ class _BookingsMixin:
         Hostaway returns them and there is no ordering argument: Hostaway does not
         honour one on this endpoint, so a caller that needs an order sorts the page
         itself. (:meth:`get_reviews` does take one — ``/reviews`` honours it.)
+
+        An answer that is not a list of reservations raises
+        :class:`~hostaway_cli.errors.HostawayProtocolError`: it is not an empty page.
         """
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         named: dict[str, Any] = {
@@ -83,8 +86,7 @@ class _BookingsMixin:
         if status is not None:
             params["status"] = ",".join(status)
         data = await self._get(RESERVATIONS, params=params)
-        result = data.get("result", [])
-        return result if isinstance(result, list) else []
+        return readable_rows(data, endpoint=RESERVATIONS, code="invalid_reservations_page")
 
     async def search_created_bookings(
         self, *, start_date: str, limit: int, after_id: int | None = None
@@ -94,10 +96,7 @@ class _BookingsMixin:
         if after_id is not None:
             params["afterId"] = after_id
         data = await self._get(RESERVATIONS, params=params)
-        result = data.get("result")
-        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
-            raise HostawayProtocolError("invalid_reservations_page", endpoint=RESERVATIONS)
-        return result
+        return readable_rows(data, endpoint=RESERVATIONS, code="invalid_reservations_page")
 
     async def get_booking(self, booking_id: int) -> dict[str, Any]:
         """One reservation in full, as Hostaway holds it."""

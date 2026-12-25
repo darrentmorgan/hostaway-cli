@@ -67,8 +67,9 @@ hsctl export 1001
 1. Every write prints the listing, surface, account and what it would send (a `changes`
    table; `create` prints its `payload`), then stops with `outcome: dry run - nothing sent`.
    Show that to the person you work for. `export` prints the channel and stops the same way.
-2. `--apply` sends it. The listing is then read back, and `readback` says `stored` or
-   `dropped` for each field.
+2. `--apply` sends it. The listing is then read back, and `readback` says `stored`,
+   `dropped` or `unverified` for each field. Only `outcome: applied` means the whole change
+   was seen on the listing; `unverified` means it was sent and nothing shows what came of it.
 3. A **protected field** (price, fees, availability, deleting a photo, every create) also
    needs `--allow-protected`. Add it only when the account owner approved that exact
    change. A refusal naming the flag is not an approval.

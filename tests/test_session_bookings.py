@@ -14,9 +14,10 @@ test needs and no more.
 from __future__ import annotations
 
 import httpx
+import pytest
 import respx
 
-from hostaway_cli import HostawaySession
+from hostaway_cli import HostawayProtocolError, HostawaySession
 from hostaway_mocks import (
     ACCOUNT_ID,
     BASE_URL,
@@ -131,9 +132,22 @@ async def test_a_page_hostaway_answers_without_reservations_is_empty(
     respx_mock: respx.MockRouter,
 ) -> None:
     mock_access_tokens(respx_mock)
-    mock_endpoint(respx_mock, "GET", "/reservations", steps=[httpx.Response(200, json={})])
+    mock_endpoint(respx_mock, "GET", "/reservations", steps=[ok([])])
 
     assert await session().search_bookings() == []
+
+
+async def test_an_answer_that_is_not_a_page_is_refused_rather_than_empty(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """A collector reads an empty page as the end, so this one would cut a period short."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", "/reservations", steps=[httpx.Response(200, json={})])
+
+    with pytest.raises(HostawayProtocolError) as refused:
+        await session().list_bookings_for_period(start_date="2026-07-01", end_date="2026-07-31")
+
+    assert refused.value.code == "invalid_reservations_page"
 
 
 async def test_get_booking_reads_one_reservation_by_id(respx_mock: respx.MockRouter) -> None:

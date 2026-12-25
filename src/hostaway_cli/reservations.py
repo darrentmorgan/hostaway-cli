@@ -18,6 +18,7 @@ __all__ = [
     "RESERVATION_IDENTITY_FIELDS",
     "SAFE_RESERVATION_FIELDS",
     "booking_day",
+    "is_cancelled",
     "reservation_identities",
     "safe_reservation",
 ]
@@ -74,6 +75,15 @@ def booking_day(booking: Mapping[str, Any]) -> date | None:
     if moment.tzinfo is not None:
         moment = moment.astimezone(UTC)
     return moment.date()
+
+
+def is_cancelled(booking: Mapping[str, Any]) -> bool:
+    """Did this stay stop being one? Read off the status Hostaway gives it.
+
+    Only a cancellation is judged. An inquiry or a declined request is not a stay
+    either, but its status is printed beside it and this does not pretend to rank them.
+    """
+    return str(booking.get("status")).casefold() in {"cancelled", "canceled"}
 
 
 # The three fields any one reservation can be named by: Hostaway's own ID, the

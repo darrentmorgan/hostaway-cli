@@ -278,8 +278,20 @@ def test_reservation_lookup_totals_each_currency_and_says_what_it_could_not_sum(
     found = toon(result.stdout)
     assert found["count"] == 3
     assert found["totals"] == [
-        {"currency": "AUD", "reservations": 2, "priced": 2, "totalPrice": 2355.5},
-        {"currency": "USD", "reservations": 1, "priced": 0, "totalPrice": 0},
+        {
+            "currency": "AUD",
+            "stays": "not cancelled",
+            "reservations": 2,
+            "priced": 2,
+            "totalPrice": 2355.5,
+        },
+        {
+            "currency": "USD",
+            "stays": "not cancelled",
+            "reservations": 1,
+            "priced": 0,
+            "totalPrice": 0,
+        },
     ]
     for planted in ("Jamie Invented", "jamie@example.invalid", "+15550000001"):
         assert planted not in result.stdout

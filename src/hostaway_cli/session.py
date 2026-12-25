@@ -21,7 +21,7 @@ import httpx
 
 from hostaway_cli._bookings import _BookingsMixin
 from hostaway_cli._catalog_reads import _CatalogReadsMixin
-from hostaway_cli._envelope import readable_count
+from hostaway_cli._envelope import readable_count, readable_rows
 from hostaway_cli._financials import _FinancialsMixin
 from hostaway_cli._ids import read_id
 from hostaway_cli._images import _ListingImagesMixin
@@ -95,15 +95,14 @@ class HostawaySession(
     ) -> tuple[list[dict[str, Any]], int]:
         """One page of listings and the account's total listing count.
 
-        Permissive by design: both halves of the envelope are guarded, and one
-        this seam cannot read defaults rather than raising — an unreadable result
-        is an empty page, an unreadable count is zero. A caller that has to trust
-        the total wants :meth:`list_listings_page`, which refuses instead.
+        Permissive about the count alone: one this seam cannot read is zero, and a
+        caller that has to trust the total wants :meth:`list_listings_page`, which
+        refuses instead. A result that is not a list of listings raises
+        :class:`~hostaway_cli.errors.HostawayProtocolError`: it is not an empty page.
         """
         data = await self._get(LISTINGS, params={"limit": limit, "offset": offset})
-        result = data.get("result")
-        count = data.get("count")
-        return (result if isinstance(result, list) else []), readable_count(count)
+        rows = readable_rows(data, endpoint=LISTINGS, code="invalid_listings_page")
+        return rows, readable_count(data.get("count"))
 
     async def list_listings_page(self, *, limit: int, offset: int) -> HostawayListingPage:
         """One page of listings, proved complete and unambiguous or refused.
@@ -160,13 +159,15 @@ class HostawaySession(
         start_date: str,
         end_date: str,
     ) -> list[dict[str, Any]]:
-        """The listing's calendar days across an inclusive date range."""
-        data = await self._get(
-            f"/listings/{listing_id}/calendar",
-            params={"startDate": start_date, "endDate": end_date},
-        )
-        result = data.get("result", [])
-        return result if isinstance(result, list) else []
+        """The listing's calendar days across an inclusive date range.
+
+        The days are the ones Hostaway answered with, which may be fewer than the
+        range holds. An answer that is not a list of days raises
+        :class:`~hostaway_cli.errors.HostawayProtocolError`.
+        """
+        endpoint = f"{LISTINGS}/{listing_id}/calendar"
+        data = await self._get(endpoint, params={"startDate": start_date, "endDate": end_date})
+        return readable_rows(data, endpoint=endpoint, code="invalid_calendar_days")
 
     # --- listings: writes --------------------------------------------------
 

@@ -182,7 +182,7 @@ hsctl listing-amenities 100001              # one listing's amenities, resolved 
 `reservation-lookup` searches by check-out window, which is required and bounded; add
 `--listing` to narrow it to one listing, or `--reservation-id` (repeatable) to name exact
 reservations by their Hostaway or channel ID. It prints a table of the safe fields below
-and a total per currency; `--fields` picks columns among the safe fields only, and `--json`
+and a total per currency, with cancelled reservations on a line of their own; `--fields` picks columns among the safe fields only, and `--json`
 prints them as JSON for another program.
 
 `reservations-created --since` lists the reservations booked on or after the day of `--since`,
@@ -243,7 +243,8 @@ and the same command with `--blocked` is a protected one.
 
 Every applied write is read back and compared field by field, because Hostaway can accept a
 write, answer success and silently store none of it. A field that did not land is named and
-the command exits non-zero.
+the command exits non-zero. `applied` is printed only when the read-back shows the whole change:
+for `calendar-set`, every day of the range.
 
 ```
 readback[2]{field,result}:
@@ -253,6 +254,19 @@ error: Hostaway reported success and did not store city.
 code: dropped
 help[1]:
   Run `hsctl get 1001 --fields name,city` to see what it carries now
+```
+
+A read-back that fails, or that does not show the change, proves nothing either way. The field is
+`unverified`, the command says `Sent, not verified` with the code `sent_unverified`, and it exits
+`1`. Look at what the listing carries before sending the write again.
+
+```
+readback[1]{field,result}:
+  availability,unverified
+error: "Sent, not verified: the read-back does not show availability. It shows 1 of the 3 days asked for. Whether the write landed is not known."
+code: sent_unverified
+help[1]:
+  Run `hsctl calendar 1001 --start 2027-02-01 --end 2027-02-03` to see what it carries before re-running
 ```
 
 ### The commands

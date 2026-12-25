@@ -212,7 +212,7 @@ def diff(stdout: str) -> dict[str, tuple[Any, Any]]:
 
 
 def readback(stdout: str) -> dict[str, str]:
-    """What an applied write's read-back found, field to ``stored`` or ``dropped``."""
+    """What an applied write's read-back found, field to stored, dropped or unverified."""
     return {row["field"]: row["result"] for row in toon(stdout).get("readback", [])}
 
 

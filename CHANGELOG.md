@@ -17,9 +17,30 @@ Notable changes to `hostaway-cli`, newest first. The format follows
   whole set on every write, so an `--apply` that met amenity IDs as text would have deleted
   them. A row with no readable amenity ID now stops the command with nothing sent.
 - `reservations-created` pages past the first page when reservation IDs arrive as text.
+- `calendar-set --apply` says `applied` only when the read-back shows the change on every day
+  of the range. A read-back with no days, or only some of them, used to pass.
+- No write is called `applied` or `dropped` on a read-back that does not show it. An empty,
+  partial or unreadable read-back now ends in `Sent, not verified`, code `sent_unverified`,
+  exit `1`, with the field marked `unverified`. `captions` no longer takes a photo set it
+  cannot read as proof that photos were deleted.
+- `listings`, `calendar` and `reservation-lookup` stop with code `protocol` when Hostaway's
+  answer is not a list of rows. They said 0 and exited `0`. `get` and `listing-amenities` do
+  the same for a listing or an amenity set they cannot read.
+- `--start`, `--end`, `--departure-start` and `--departure-end` take `YYYY-MM-DD` only. Other
+  ISO forms such as `20270201` and `2027-W05-3` were sent to Hostaway as typed.
+- `reservation-lookup` lists and counts a reservation once when Hostaway returns it twice.
+- NaN and infinities are refused before the diff, in `set` options, `--field` and drafts. They
+  ended in a Python error.
+- `set --field` sends a value as text when the listing holds text there, and no longer calls
+  `externalListingName=1001` dropped when it comes back as `"1001"`.
 
 ### Changed
 
+- The `totals` of `reservation-lookup` have a new `stays` column. Cancelled reservations are on
+  a line of their own, so the `not cancelled` line no longer includes them. Before this, one
+  line per currency held both.
+- Python API: `list_listings`, `get_listing_availability` and `search_bookings` raise
+  `HostawayProtocolError` for an answer that is not a list of rows. They returned an empty list.
 - An ID is never altered to make it fit. `captions` refuses a plan whose photo ID is not a
   whole number (`501.7` was read as `501`), and `amenities-set --add 07` no longer means `7`.
 - Python API: `get_amenities` and the other catalog reads still return `id` as an `int`, and
