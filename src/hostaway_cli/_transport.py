@@ -104,7 +104,7 @@ class HostawayTransport:
             except httpx.RequestError as exc:
                 unsettled = unsettled or not isinstance(exc, NEVER_SENT)
                 raise
-            unsettled = unsettled or response.is_server_error
+            unsettled = unsettled or response.is_server_error or response.status_code == 408
             return response
 
         async def attempt() -> httpx.Response:

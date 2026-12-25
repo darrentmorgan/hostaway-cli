@@ -86,7 +86,7 @@ Fetching the listing again after an applied write and comparing it with what was
 _Avoid_: verification, confirm
 
 **Unverified**:
-What an applied write is when its read-back fails or does not show the change. It was sent, and nothing proves whether it landed; a field the read-back shows under another value is dropped, not unverified.
+What an applied write is when its read-back fails or does not show the change, or when the update itself times out or fails on Hostaway's side. It was sent, and nothing proves whether it landed; a field the read-back shows under another value is dropped, not unverified.
 
 **Safe reservation fields**:
 The fixed allowlist of reservation fields the CLI prints. Guest name, email and phone are never in it.

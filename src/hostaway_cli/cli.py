@@ -58,7 +58,7 @@ from hostaway_cli.errors import (
     HostawayTransportError,
     HostawayValidationError,
 )
-from hostaway_cli.export import Channel, export_listing_to_airbnb
+from hostaway_cli.export import Channel, ExportOutcome, send_airbnb_export
 from hostaway_cli.listing_payload import (
     build_backfill_payload,
     build_create_payload,
@@ -77,7 +77,6 @@ from hostaway_cli.session import HOSTAWAY_API_BASE_URL, HostawaySession
 from hostaway_cli.surface import Surface, surface_of
 from hostaway_cli.token_cache import TokenCache, TokenCacheError
 from hostaway_cli.writes import (
-    ABSENT,
     DELETES_IMAGE,
     PROTECTED_FIELDS,
     REDACTED,
@@ -370,6 +369,8 @@ PROTECTED_CODE = "protected"
 DROPPED_CODE = "dropped"
 SENT_UNVERIFIED_CODE = "sent_unverified"
 EXPORT_FAILED_CODE = "export_failed"
+# An export that may have been queued has no read-back, so only the channel can settle it.
+EXPORT_CHECK = "Look at the listing on the channel in a few minutes before exporting it again"
 PROTOCOL_CODE = "protocol"
 
 # The create failures after which a listing may exist: the request may have landed
@@ -1240,20 +1241,19 @@ def set_fields(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        check = f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}"
+        check = _check_fields(listing_id, changes, before=current)
         await _send(
             session.update_listing(
                 listing_id, fields={change.field: change.after for change in changes}
             ),
             check=check,
         )
-        read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
+        read_back = await _read_back(
+            _listing(session, listing_id), listing_id=listing_id, check=check
+        )
         _verify(
             [
-                (
-                    change,
-                    _as_read(change.after, _read_field(read_back, change.field, before=current)),
-                )
+                (change, _as_read(change.after, read_back.get(change.field, UNREAD)))
                 for change in changes
             ],
             check=check,
@@ -1461,20 +1461,19 @@ def backfill(
             return
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        check = f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}"
+        check = _check_fields(listing_id, changes, before=current)
         await _send(
             session.update_listing(
                 listing_id, fields={change.field: change.after for change in changes}
             ),
             check=check,
         )
-        read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
+        read_back = await _read_back(
+            _listing(session, listing_id), listing_id=listing_id, check=check
+        )
         _verify(
             [
-                (
-                    change,
-                    _as_read(change.after, _read_field(read_back, change.field, before=current)),
-                )
+                (change, _as_read(change.after, read_back.get(change.field, UNREAD)))
                 for change in changes
             ],
             check=check,
@@ -1581,7 +1580,9 @@ def captions(
             return
         check = f"hsctl get {listing_id} --fields listingImages"
         await _send(session.update_listing(listing_id, fields={"listingImages": rows}), check=check)
-        photos = await _read_back(_photos_by_id(session, listing_id), listing_id=listing_id)
+        photos = await _read_back(
+            _photos_by_id(session, listing_id), listing_id=listing_id, check=check
+        )
         read_back = dict(photos)
         # A deletion is proved by a photo's absence, and only from a set that still shows
         # every photo that was kept: one that lost those as well proves nothing.
@@ -1765,7 +1766,9 @@ def amenities_set(
             return
         check = f"hsctl listing-amenities {listing_id}"
         await _send(session.update_listing_amenities(listing_id, merged), check=check)
-        read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
+        read_back = await _read_back(
+            _listing(session, listing_id), listing_id=listing_id, check=check
+        )
         readable = _has_readable_amenities(read_back)
         _verify(
             [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
@@ -1801,7 +1804,16 @@ def export(
         if not apply:
             axi.emit({"outcome": DRY_RUN}, hints=[RERUN_WITH_APPLY])
             return
-        if not await export_listing_to_airbnb(session, listing_id):
+        outcome = await send_airbnb_export(session, listing_id)
+        if outcome is ExportOutcome.UNVERIFIED:
+            axi.fail(
+                f"Sent, not verified: the export to {channel.value} got no usable answer. "
+                "Whether it reached the channel is not known.",
+                code=SENT_UNVERIFIED_CODE,
+                exit_code=HOSTAWAY_EXIT_CODE,
+                hints=[EXPORT_CHECK],
+            )
+        if outcome is ExportOutcome.FAILED:
             axi.fail(
                 f"Export to {channel.value} failed - nothing reached the channel.",
                 code=EXPORT_FAILED_CODE,
@@ -1977,56 +1989,73 @@ def _verify(observations: Sequence[Observation], *, check: str, extent: str = ""
     axi.emit({"outcome": APPLIED})
 
 
-def _read_field(listing: Mapping[str, Any], field: str, *, before: Mapping[str, Any]) -> Any:
-    """What a listing shows for one field after a write.
+def _check_fields(listing_id: int, changes: Sequence[Change], *, before: Mapping[str, Any]) -> str:
+    """The command that shows what a listing carries for the fields a write named.
 
-    Hostaway accepts a field it does not have and discards it, so a field missing from a
-    listing that still shows everything it carried before was dropped. Missing from one
-    that has lost other fields as well, it was simply not shown.
+    ``get --fields`` refuses a key the listing does not carry, and a field that was not
+    there before may not be there after, so those are looked for in the whole listing.
     """
-    return listing.get(field, ABSENT if before.keys() <= listing.keys() else UNREAD)
+    fields = [change.field for change in changes]
+    if any(field not in before for field in fields):
+        return f"hsctl get {listing_id} --full"
+    return f"hsctl get {listing_id} --fields {','.join(fields)}"
 
 
 def _as_read(sent: Any, observed: Any) -> Any:
     """A field as a read-back shows it, or ``UNREAD`` when what is there shows nothing.
 
     A name cannot be a list and an amenity set cannot be a word, so an answer of the wrong
-    shape is no evidence. Nor are rows that lack the keys sent, unless a key they do show
-    holds another value.
+    shape is no evidence. Nor are rows that lack the keys sent, in any order or number,
+    unless one of them shows a value that no row sent has.
     """
-    if observed is ABSENT:
-        return ABSENT
     if isinstance(sent, list) != isinstance(observed, list) or (
         isinstance(observed, Mapping) and not isinstance(sent, Mapping)
     ):
         return UNREAD
-    if isinstance(sent, list) and isinstance(observed, list) and len(sent) == len(observed):
-        pairs = [
-            (row if isinstance(row, Mapping) else {}, sent_row)
-            for row, sent_row in zip(observed, sent, strict=True)
-            if isinstance(sent_row, Mapping)
-        ]
-        lacking = [row for row, sent_row in pairs if not row.keys() >= sent_row.keys()]
-        if lacking and all(
-            same_value(row[key], value, field=key)
-            for row, sent_row in pairs
-            for key, value in sent_row.items()
-            if key in row
-        ):
-            return UNREAD
-        if _same_rows(sent, observed):
+    if isinstance(sent, list) and isinstance(observed, list):
+        if len(sent) == len(observed) and _same_rows(sent, observed):
             return sent
+        if _rows_show_too_little(sent, observed):
+            return UNREAD
     return _as_sent(sent, observed)
+
+
+def _rows_show_too_little(sent: Sequence[Any], observed: Sequence[Any]) -> bool:
+    """Do these rows agree with the ones sent as far as they go, and not go far enough?"""
+    if not all(isinstance(row, Mapping) for row in sent):
+        return False
+    lacking = False
+    for row in (row if isinstance(row, Mapping) else {} for row in observed):
+        alike = [
+            sent_row
+            for sent_row in sent
+            if all(
+                same_value(row[key], value, field=key)
+                for key, value in sent_row.items()
+                if key in row
+            )
+        ]
+        if not alike:
+            return False
+        lacking = lacking or any(not row.keys() >= sent_row.keys() for sent_row in alike)
+    return lacking
 
 
 def _same_rows(sent: Sequence[Any], observed: Sequence[Any]) -> bool:
     """Do two arrays of one length hold the same rows, whatever order they are in?
 
     An amenity set has no order, and Hostaway need not hand one back in the order sent.
+    A row that lacks a key that was sent is not the same row, even when the value was null.
     """
     left = list(observed)
     for sent_row in sent:
         for index, row in enumerate(left):
+            if (
+                isinstance(row, Mapping)
+                and isinstance(sent_row, Mapping)
+                and not row.keys() >= sent_row.keys()
+            ):
+                continue
             if same_value(_as_sent([sent_row], [row]), [sent_row]):
                 del left[index]
                 break
@@ -2063,9 +2092,19 @@ async def _after_write(session: HostawaySession, listing_id: int, *, export: boo
             ],
         )
         return
-    if await export_listing_to_airbnb(session, listing_id):
+    outcome = await send_airbnb_export(session, listing_id)
+    if outcome is ExportOutcome.TRIGGERED:
         axi.emit({"export": _triggered(Channel.AIRBNB)})
         return
+    if outcome is ExportOutcome.UNVERIFIED:
+        axi.fail(
+            "The write applied and was verified. Then the export to "
+            f"{Channel.AIRBNB.value} was sent, not verified: it got no usable answer, and "
+            "whether the change reached the channel is not known.",
+            code=SENT_UNVERIFIED_CODE,
+            exit_code=EXPORT_EXIT_CODE,
+            hints=[f"{EXPORT_CHECK}; re-running the write repairs nothing"],
+        )
     axi.fail(
         f"The write applied and was verified, then the export to {Channel.AIRBNB.value} "
         "failed: the listing is saved on Hostaway and stale on the channel.",

@@ -365,4 +365,5 @@ def test_a_write_whose_read_back_fails_is_reported_sent_and_unverified(
     assert "outcome" not in stopped
     assert diff(result.stdout)["name"] == ("Villa Saka", "Villa Saka Retreat")
     assert put.call_count == 1
-    assert "Run `hsctl get 1001` to see what it carries before re-running" in hints(result.stdout)
+    look = "Run `hsctl get 1001 --fields name` to see what it carries before re-running"
+    assert look in hints(result.stdout)

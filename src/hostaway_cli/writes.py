@@ -106,11 +106,6 @@ class _Marker:
 # it is neither a stored value nor a dropped one.
 UNREAD = _Marker()
 
-# What a read-back observed when the listing is all there and has no such field. Hostaway
-# discards a field it does not have, so this is a dropped one, even when what was sent was
-# empty: a null under the field's own key is a cleared field, and no key is no field.
-ABSENT = _Marker()
-
 # One field of a write beside the value the listing carries when it is read back, or
 # :data:`UNREAD` when the read-back does not show it.
 Observation = tuple[Change, Any]

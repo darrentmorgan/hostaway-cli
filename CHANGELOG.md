@@ -27,6 +27,12 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 - An update whose own answer cannot be read is now read back instead of ending in `protocol`.
   One that times out or meets a failure on Hostaway's side, on any of its attempts, ends in `sent_unverified`, not
   `unreachable` or `hostaway_down`: it may have landed, and the old hint said to send it again.
+- A field missing from the read-back is `unverified`, not `dropped`: `dropped` now always means
+  the read-back shows another value. Array rows that come back without some of their keys are
+  `unverified` in any order or number.
+- An export that times out, meets a failure on Hostaway's side or gets an unreadable answer ends
+  in `sent_unverified`. It said nothing reached the channel and to run it again.
+- When the read-back fails, the hint names the command that shows the fields just written.
 - `listings`, `calendar` and `reservation-lookup` stop with code `protocol` when Hostaway's
   answer is not a list of rows. They said 0 and exited `0`. `get` and `listing-amenities` do
   the same for a listing or an amenity set they cannot read.

@@ -107,7 +107,7 @@ class HostawaySession(
     async def list_listings_page(self, *, limit: int, offset: int) -> HostawayListingPage:
         """One page of listings, proved complete and unambiguous or refused.
 
-        ``list_listings`` stays permissive for callers that just want the page.
+        ``list_listings`` stays permissive about the count, for callers that just want the page.
         This is the seam for a caller walking the whole account: it never defaults
         or coerces a pagination field, and it keeps the body Hostaway sent.
         """

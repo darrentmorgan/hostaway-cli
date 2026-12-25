@@ -437,6 +437,10 @@ help[1]:
 That case exits `4`, its own code: `1` is Hostaway refusing, `2` is a setup problem, `3` is the
 protected-field gate refusing to send. The `code:` line says the same in words.
 
+An export that times out, meets a failure on Hostaway's side or gets an answer nobody can read may
+still have gone. It ends in `sent_unverified` instead: exit `4` after a write that landed, `1` from
+`hsctl export` alone. Look at the channel before exporting again.
+
 ## Trying it without a Hostaway account
 
 `scripts/demo/` holds a local demo server with five invented villas, and the VHS tapes and

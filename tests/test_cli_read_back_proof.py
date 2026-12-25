@@ -354,6 +354,10 @@ def test_a_photo_showing_its_old_caption_was_dropped_whatever_else_is_missing(
         (lambda sent: [{"id": 9100, **row} for row in reversed(sent)], "stored"),
         (lambda sent: [{"id": 9100, **sent[0]} for _ in sent], "dropped"),
         (lambda sent: sent[1:], "dropped"),
+        (lambda sent: [{"bedTypeId": row["bedTypeId"]} for row in reversed(sent)], "unverified"),
+        (lambda sent: [{"id": 9100}], "unverified"),
+        (lambda sent: [None], "unverified"),
+        (lambda sent: [{"id": 9100}, {"quantity": 7}], "dropped"),
     ],
     ids=[
         "rows without their values",
@@ -363,6 +367,10 @@ def test_a_photo_showing_its_old_caption_was_dropped_whatever_else_is_missing(
         "in another order",
         "one row repeated",
         "a row short",
+        "part of each row in another order",
+        "one row without its values",
+        "one null row",
+        "a short set with another value",
     ],
 )
 def test_a_new_listing_is_judged_by_what_its_rows_show(
@@ -465,6 +473,7 @@ def test_a_write_that_may_have_landed_is_not_handed_back_to_be_sent_again(
         ([httpx.Response(429)], "rate_limited"),
         ([httpx.Response(429), httpx.Response(422, json={})], "rejected"),
         ([httpx.Response(401)], "auth"),
+        ([httpx.Response(408)], "sent_unverified"),
     ],
 )
 def test_an_early_attempt_that_may_have_landed_is_not_forgotten(
@@ -531,7 +540,7 @@ def test_a_refused_write_whose_new_token_times_out_was_not_sent(
 def test_clearing_a_field_the_listing_does_not_have_is_not_applied(
     respx_mock: respx.MockRouter, tmp_path: Path, command: str
 ) -> None:
-    """A misspelled key is discarded, and its absence is not a cleared field."""
+    """Nothing shows a misspelled key was cleared, and nothing shows what became of it."""
     mock_access_tokens(respx_mock)
     mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001))])
     mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok({"id": 1001})])
@@ -544,8 +553,10 @@ def test_clearing_a_field_the_listing_does_not_have_is_not_applied(
 
     result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=str(config)))
 
-    assert result.exit_code == 1, result.output
-    assert readback(result.stdout) == {"externalListngName": "dropped"}
+    assert_sent_not_verified(result)
+    assert readback(result.stdout) == {"externalListngName": "unverified"}
+    # get --fields refuses a key the listing does not carry.
+    assert "hsctl get 1001 --full" in hints(result.stdout)[0]
 
 
 @pytest.mark.parametrize("command", ["set", "backfill"])
@@ -678,3 +689,23 @@ def test_an_unreadable_amenity_row_after_the_write_is_not_called_a_refused_merge
     assert readback(result.stdout) == {"amenities": "unverified"}
     # listing-amenities refuses this set, so the hint may not send anybody there.
     assert "hsctl get 1001 --full" in hints(result.stdout)[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "look"),
+    [
+        ("set", "hsctl get 1001 --f"),
+        ("backfill", "hsctl get 1001 --f"),
+        ("captions", "hsctl get 1001 --fields listingImages"),
+        ("amenities-set", "hsctl listing-amenities 1001"),
+    ],
+)
+def test_a_failed_read_back_points_at_the_fields_that_were_written(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str, look: str
+) -> None:
+    args, _ = arrange(respx_mock, command, httpx.Response(404), tmp_path)
+
+    result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=str(tmp_path / "config.yaml")))
+
+    assert_sent_not_verified(result)
+    assert look in hints(result.stdout)[0]
