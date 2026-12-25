@@ -51,9 +51,8 @@ class Change:
 
     ``field`` is the wire key Hostaway carries the value under, because that is
     what the gate and the read-back both match on. ``label`` is what the operator
-    is shown when the wire key is not the word they used. ``typed`` is the text of a
-    value that was typed without saying whether it is text or a number: ``1001`` may
-    be a villa's name.
+    is shown when the wire key is not the word they used. ``typed`` is the text a number
+    was typed as, when nothing said whether it is one: ``1001`` may be a villa's name.
     """
 
     field: str
@@ -158,15 +157,19 @@ def unverified(observations: Sequence[Observation]) -> list[str]:
 def landed(change: Change, observed: Any) -> bool:
     """Whether a read-back value is the one the write sent.
 
-    A value typed without a type is also itself in its own words: ``1001`` sent as a
-    number and stored as the text ``"1001"`` is what the operator typed. A protected
-    field gets no such allowance, because money that changes type is worth a look.
+    Text is also itself when it comes back as the number it spells, and a number typed as
+    text when it comes back in those words: ``1001`` sent as a number and stored as
+    ``"1001"`` is what the operator typed. A protected field gets no such allowance,
+    because money that changes type is worth a look.
     """
     if same_value(observed, change.after, field=change.field):
         return True
-    if change.typed is None or change.field in PROTECTED_FIELDS or isinstance(observed, bool):
+    words = change.after if change.typed is None else change.typed
+    if not isinstance(words, str) or change.field in PROTECTED_FIELDS:
         return False
-    return isinstance(observed, int | str) and str(observed) == change.typed
+    if isinstance(observed, bool) or not isinstance(observed, int | float | str):
+        return False
+    return str(observed) == words
 
 
 def same_value(observed: Any, sent: Any, *, field: str = "") -> bool:

@@ -70,10 +70,9 @@ OFF_CONTRACT_COUNTS: dict[str, Any] = {
 async def test_list_listings_reports_a_count_it_cannot_read_as_zero(
     respx_mock: respx.MockRouter, count: Any
 ) -> None:
-    """A count this seam cannot read defaults, exactly as an unreadable result does.
+    """A count this seam cannot read defaults, although an unreadable result is refused.
 
-    ``list_listings`` is the permissive surface — the page a caller just wants to
-    look at — so both halves of the envelope are guarded the same way and a count
+    ``list_listings`` is for a caller who just wants to look at the page, so a count
     it cannot read costs the page nothing. What it must never do is hand the
     caller a raw ``TypeError`` or ``ValueError`` from underneath the session; a
     caller that has to trust the total asks ``list_listings_page``, which refuses.

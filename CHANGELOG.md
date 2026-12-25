@@ -23,6 +23,9 @@ Notable changes to `hostaway-cli`, newest first. The format follows
   partial or unreadable read-back now ends in `Sent, not verified`, code `sent_unverified`,
   exit `1`, with the field marked `unverified`. `captions` no longer takes a photo set it
   cannot read as proof that photos were deleted.
+- An update whose own answer cannot be read is now read back instead of ending in `protocol`.
+  One that times out or meets a failure on Hostaway's side ends in `sent_unverified`, not
+  `unreachable` or `hostaway_down`: it may have landed, and the old hint said to send it again.
 - `listings`, `calendar` and `reservation-lookup` stop with code `protocol` when Hostaway's
   answer is not a list of rows. They said 0 and exited `0`. `get` and `listing-amenities` do
   the same for a listing or an amenity set they cannot read.
@@ -39,8 +42,9 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 - The `totals` of `reservation-lookup` have a new `stays` column. Cancelled reservations are on
   a line of their own, so the `not cancelled` line no longer includes them. Before this, one
   line per currency held both.
-- Python API: `list_listings`, `get_listing_availability` and `search_bookings` raise
-  `HostawayProtocolError` for an answer that is not a list of rows. They returned an empty list.
+- Python API: `list_listings`, `get_listing_availability`, `search_bookings` and `get_reviews`
+  raise `HostawayProtocolError` for an answer that is not a list of rows. They returned an empty
+  list.
 - An ID is never altered to make it fit. `captions` refuses a plan whose photo ID is not a
   whole number (`501.7` was read as `501`), and `amenities-set --add 07` no longer means `7`.
 - Python API: `get_amenities` and the other catalog reads still return `id` as an `int`, and

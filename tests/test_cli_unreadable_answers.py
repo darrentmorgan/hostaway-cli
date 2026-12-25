@@ -106,7 +106,10 @@ def test_a_listing_that_cannot_be_read_is_not_shown_as_a_blank_one(
     assert toon(result.stdout)["code"] == "protocol"
 
 
-@pytest.mark.parametrize("answer", [None, "none", {}])
+@pytest.mark.parametrize(
+    "answer",
+    [None, "none", {}, [None], [{"id": 9001}], [{"amenityId": 1}, {"id": 9002, "amenityId": "02"}]],
+)
 def test_an_amenity_set_that_cannot_be_read_is_not_zero_amenities(
     respx_mock: respx.MockRouter, answer: Any
 ) -> None:
@@ -225,6 +228,27 @@ def test_a_draft_number_that_cannot_be_sent_is_refused(
     assert not put.called
 
 
+@pytest.mark.parametrize("command", ["create", "backfill"])
+def test_an_infinite_bed_count_is_refused_rather_than_raised(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str
+) -> None:
+    mock_access_tokens(respx_mock)
+    mock_catalogs(respx_mock)
+    draft = yaml.safe_load((FIXTURES / "villa-nira-draft.yaml").read_text(encoding="utf-8"))
+    draft["bed_config"][0]["quantity"] = float("inf")
+    path = tmp_path / "draft.yaml"
+    path.write_text(yaml.safe_dump(draft), encoding="utf-8")
+    target = [str(path)] if command == "create" else ["1001", str(path)]
+
+    result = runner.invoke(
+        app, [command, *target], env=cli_env(HSCTL_CONFIG=str(FIXTURES / "full-config.yaml"))
+    )
+
+    assert result.exit_code == 2, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert str(path) in toon(result.stdout)["error"].replace("\n", "")
+
+
 # --- text that looks like a number --------------------------------------------
 
 
@@ -260,6 +284,29 @@ def test_a_text_field_given_a_number_reads_back_as_stored(
     assert readback(result.stdout) == {"externalListingName": "stored"}
 
 
+@pytest.mark.parametrize(("before", "after"), [("Unset", 0.9), ("", 0.9), (None, "0.9")])
+def test_a_decimal_is_stored_whichever_type_it_comes_back_in(
+    respx_mock: respx.MockRouter, before: str | None, after: float | str
+) -> None:
+    _, result = set_field(respx_mock, "weeklyDiscount=0.9", before=before, after=after)
+
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(("after", "verdict"), [(80999, "stored"), (8099, "dropped")])
+def test_a_postal_code_that_comes_back_as_a_number_is_judged_by_its_digits(
+    respx_mock: respx.MockRouter, after: int, verdict: str
+) -> None:
+    mock_access_tokens(respx_mock)
+    steps = [ok(villa(1001, zipcode="")), ok(villa(1001, zipcode=after))]
+    mock_endpoint(respx_mock, "GET", "/listings/1001", steps=steps)
+    mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok({"id": 1001})])
+
+    result = runner.invoke(app, ["set", "1001", "--zip", "80999", "--apply"], env=cli_env())
+
+    assert readback(result.stdout) == {"zip_code": verdict}
+
+
 @pytest.mark.parametrize("typed", ["1001", "1.10", "1e3", "true"])
 def test_a_field_the_listing_holds_as_text_is_sent_as_it_was_typed(
     respx_mock: respx.MockRouter, typed: str
@@ -278,6 +325,7 @@ def test_a_field_the_listing_holds_as_text_is_sent_as_it_was_typed(
         ("propertyTypeId=42", "41", 42),
         ("price=575", "275", 575),
         ("price=575", "", 575),
+        ("guestsIncluded=6", "", 6),
         ("instantBookable=true", 0, 1),
         ("personCapacity=8", None, 8),
     ],

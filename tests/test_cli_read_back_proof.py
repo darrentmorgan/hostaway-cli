@@ -9,6 +9,7 @@ write is reported as sent and not verified rather than as something Hostaway thr
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -28,9 +29,11 @@ from hostaway_mocks import (
     mock_access_tokens,
     mock_catalogs,
     mock_endpoint,
+    mock_handler,
     ok,
     photo,
     readback,
+    sent_body,
     toon,
     villa,
     villas,
@@ -51,14 +54,14 @@ BLOCK = ["calendar-set", "1001", *RANGE, "--blocked", "--apply", "--allow-protec
 
 
 def assert_sent_not_verified(result: Result) -> None:
-    """The write is said to have gone, and nothing says it landed or was thrown away."""
+    """The write is said to have gone, and not to have landed or been thrown away."""
     assert result.exit_code == 1, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
     stopped = toon(result.stdout)
     assert stopped["code"] == "sent_unverified"
     assert stopped["error"].startswith("Sent, not verified: ")
     assert "outcome" not in stopped
-    assert "stored" not in readback(result.stdout).values()
+    assert "dropped" not in readback(result.stdout).values()
     assert hints(result.stdout), "nothing says how to look before sending it again"
 
 
@@ -273,6 +276,170 @@ def test_no_write_is_called_applied_or_dropped_on_a_read_back_that_does_not_show
     assert "outcome" not in stopped
     assert "dropped" not in readback(result.stdout).values()
     assert hints(result.stdout), "nothing says how to look before sending it again"
+
+
+@pytest.mark.parametrize("command", ["set", "backfill"])
+def test_a_short_listing_is_no_proof_that_a_field_it_never_carried_was_dropped(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str
+) -> None:
+    """Filling a gap is the usual backfill, so the field was not there before the write."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001)), ok({"id": 1001})])
+    mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok({"id": 1001})])
+    config = tmp_path / "config.yaml"
+    config.write_text("house_defaults:\n  language: en\n", encoding="utf-8")
+    args = {
+        "set": ["set", "1001", "--field", "language=en", "--apply"],
+        "backfill": ["backfill", "1001", "--apply"],
+    }[command]
+
+    result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=str(config)))
+
+    assert_sent_not_verified(result)
+    assert readback(result.stdout) == {"language": "unverified"}
+
+
+def caption_read_back(
+    router: respx.MockRouter, tmp_path: Path, row: dict[str, Any]
+) -> tuple[Result, dict[str, str]]:
+    """Caption one photo, with ``row`` as what the listing shows for it afterwards."""
+    mock_access_tokens(router)
+    live = villa(1001, listingImages=[photo(501, 1, "Pool")])
+    after = villa(1001, listingImages=[row])
+    mock_endpoint(router, "GET", LISTING, steps=[ok(live), ok(after)])
+    mock_endpoint(router, "PUT", LISTING, steps=[ok({"id": 1001})])
+    plan = tmp_path / "captions.json"
+    plan.write_text('[{"id": 501, "caption": "Pool at dusk"}]', encoding="utf-8")
+    result = runner.invoke(app, ["captions", "1001", str(plan), "--apply"], env=cli_env())
+    return result, readback(result.stdout)
+
+
+@pytest.mark.parametrize("row", [{"id": 501}, {"id": 501, "caption": "Pool at dusk"}])
+def test_a_photo_that_comes_back_without_its_captions_is_not_called_dropped(
+    respx_mock: respx.MockRouter, tmp_path: Path, row: dict[str, Any]
+) -> None:
+    result, fields = caption_read_back(respx_mock, tmp_path, row)
+
+    assert_sent_not_verified(result)
+    assert fields == {"photo 1": "unverified"}
+
+
+def test_a_photo_showing_its_old_caption_was_dropped_whatever_else_is_missing(
+    respx_mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    result, fields = caption_read_back(respx_mock, tmp_path, {"id": 501, "caption": "Pool"})
+
+    assert result.exit_code == 1, result.output
+    assert fields == {"photo 1": "dropped"}
+
+
+@pytest.mark.parametrize(
+    ("beds", "verdict"),
+    [
+        (lambda sent: [{"id": 9100 + n} for n, _ in enumerate(sent)], "unverified"),
+        (lambda sent: [None for _ in sent], "unverified"),
+        (lambda sent: [{"id": 9100, "quantity": 7} for _ in sent], "dropped"),
+        (lambda sent: [{"id": 9100, **row} for row in sent], "stored"),
+    ],
+    ids=["rows without their values", "null rows", "another value", "as sent"],
+)
+def test_a_new_listing_is_judged_by_what_its_rows_show(
+    respx_mock: respx.MockRouter,
+    beds: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    verdict: str,
+) -> None:
+    mock_access_tokens(respx_mock)
+    mock_catalogs(respx_mock)
+    mock_endpoint(respx_mock, "GET", "/listings", steps=[ok(villas(), count=5)])
+    post = mock_endpoint(respx_mock, "POST", "/listings", steps=[ok({"id": NEW_LISTING_ID})])
+
+    def stored(_: httpx.Request) -> httpx.Response:
+        sent = sent_body(post)
+        return ok(sent | {"listingBedTypes": beds(sent["listingBedTypes"])})
+
+    mock_handler(respx_mock, "GET", f"/listings/{NEW_LISTING_ID}", stored)
+
+    result = runner.invoke(
+        app, ["create", DRAFT, "--apply", "--allow-protected"], env=cli_env(HSCTL_CONFIG=CONFIG)
+    )
+
+    assert result.exit_code == (0 if verdict == "stored" else 1), result.output
+    assert readback(result.stdout)["listingBedTypes"] == verdict
+    assert readback(result.stdout)["name"] == "stored"
+
+
+# --- the answer to the write itself ------------------------------------------
+
+UPDATES = tuple(command for command in WRITES if command != "create")
+
+
+def answer_the_write(
+    router: respx.MockRouter, command: str, answer: httpx.Response | Exception, tmp_path: Path
+) -> tuple[Result, respx.Route]:
+    """Run one update whose own request is answered with ``answer``; its read-back is short."""
+    args, sent = arrange(router, command, awkward("short")(command), tmp_path)
+    sent.mock(side_effect=[answer] * 3)
+    env = cli_env(HSCTL_CONFIG=str(tmp_path / "config.yaml"))
+    return runner.invoke(app, args, env=env), sent
+
+
+@pytest.mark.parametrize("command", UPDATES)
+@pytest.mark.parametrize("body", ["", "<html>OK</html>", "[]"], ids=["nothing", "HTML", "a list"])
+def test_a_write_answered_in_an_unreadable_body_is_still_read_back(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str, body: str
+) -> None:
+    """Hostaway said yes, in words nobody can read. The calendar knows what came of it."""
+    result, sent = answer_the_write(respx_mock, command, httpx.Response(200, text=body), tmp_path)
+
+    assert sent.call_count == 1
+    assert_sent_not_verified(result)
+    assert "Re-run the same command" not in result.stdout
+
+
+def test_a_write_answered_in_an_unreadable_body_is_applied_once_the_days_show_it(
+    respx_mock: respx.MockRouter,
+) -> None:
+    mock_access_tokens(respx_mock)
+    steps = [ok([calendar_day(day, is_available=free) for day in DAYS]) for free in (1, 0)]
+    mock_endpoint(respx_mock, "GET", CALENDAR, steps=steps)
+    mock_endpoint(respx_mock, "PUT", CALENDAR, steps=[httpx.Response(200, text="")])
+
+    result = runner.invoke(app, BLOCK, env=cli_env())
+
+    assert result.exit_code == 0, result.output
+    assert toon(result.stdout)["outcome"] == "applied"
+
+
+@pytest.mark.parametrize("command", UPDATES)
+@pytest.mark.parametrize(
+    "answer", [httpx.ReadTimeout("too slow"), httpx.Response(503)], ids=["timeout", "503"]
+)
+def test_a_write_that_may_have_landed_is_not_handed_back_to_be_sent_again(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    command: str,
+    answer: httpx.Response | Exception,
+) -> None:
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+
+    result, sent = answer_the_write(respx_mock, command, answer, tmp_path)
+
+    assert sent.call_count == 3
+    assert_sent_not_verified(result)
+    assert "before re-running" in hints(result.stdout)[0]
+
+
+def test_a_write_hostaway_refuses_is_a_refusal(respx_mock: respx.MockRouter) -> None:
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001))])
+    mock_endpoint(respx_mock, "PUT", LISTING, steps=[httpx.Response(422, json={})])
+
+    result = runner.invoke(app, ["set", "1001", "--name", "Villa", "--apply"], env=cli_env())
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["code"] == "rejected"
 
 
 @pytest.mark.parametrize("answer", ["empty", "short", "null", "an error"])

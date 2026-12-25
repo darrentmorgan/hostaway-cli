@@ -626,8 +626,9 @@ def get(
 def _listing_summary(listing_id: int, listing: Mapping[str, Any]) -> None:
     """The default ``get`` view: the key fields, two counts, and a cut description."""
     data: dict[str, Any] = {key: cell(listing.get(key)) for key in LISTING_SUMMARY_FIELDS}
-    attached = listing.get("listingAmenities")
-    data["amenities"] = len(_listing_amenity_ids(listing)) if isinstance(attached, list) else None
+    data["amenities"] = (
+        len(_listing_amenity_ids(listing)) if _has_readable_amenities(listing) else None
+    )
     images = listing.get("listingImages")
     data["photos"] = len(images) if isinstance(images, list) else None
     hints = [
@@ -724,7 +725,7 @@ def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listi
         # Every catalog row is validated by the session, so both keys are there.
         names = {row["id"]: row["name"] for row in catalog}
         listing = await _listing(session, listing_id)
-        if not isinstance(listing.get("listingAmenities"), list):
+        if not _has_readable_amenities(listing):
             raise HostawayProtocolError("amenity_set_invalid", endpoint=f"/listings/{listing_id}")
         amenity_ids = _listing_amenity_ids(listing)
         hints = [
@@ -1237,10 +1238,13 @@ def set_fields(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        await session.update_listing(
-            listing_id, fields={change.field: change.after for change in changes}
-        )
         check = f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}"
+        await _send(
+            session.update_listing(
+                listing_id, fields={change.field: change.after for change in changes}
+            ),
+            check=check,
+        )
         read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
         _verify(
             [(change, _read_field(read_back, change.field, before=current)) for change in changes],
@@ -1307,7 +1311,7 @@ def create(
                 property_type_id=property_type_id,
                 map_link_custom_field_id=map_link_custom_field_id,
             )
-        except ValueError as error:
+        except (ValueError, OverflowError) as error:
             # The builder refuses a draft it cannot map rather than guessing - a bed
             # with no room, a check-in time that is not an hour. An operator writes
             # drafts by hand, so that refusal is theirs to read, not a traceback.
@@ -1319,7 +1323,7 @@ def create(
             raise Refusal(
                 f"{draft_path} is not a shape a listing can be built from: {error}"
             ) from error
-        _refuse_not_numbers(payload, source=str(draft_path))
+        _refuse_not_numbers(payload, source=f"{draft_path} or the configuration")
         await _refuse_duplicate_name(session, str(draft["title"]))
         changes = [Change(field=key, before=None, after=value) for key, value in payload.items()]
         missing = missing_for_complete(payload)
@@ -1351,7 +1355,7 @@ def create(
         # Every field sent is one a listing carries, so one that is missing was not read.
         _verify(
             [
-                (change, _as_sent(change.after, read_back.get(change.field, UNREAD)))
+                (change, _rows_read(change.after, read_back.get(change.field, UNREAD)))
                 for change in changes
             ],
             check=f"hsctl get {listing_id} --full",
@@ -1416,7 +1420,7 @@ def backfill(
                 wifi_password=wifi_password,
                 markups=markups,
             )
-        except ValueError as error:
+        except (ValueError, OverflowError) as error:
             # Only a draft can make the builder refuse - a bed with no room, a
             # check-in time that is not an hour - so the path is always known here.
             raise Refusal(f"{draft_path}: {error}") from error
@@ -1449,19 +1453,23 @@ def backfill(
             return
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        await session.update_listing(
-            listing_id, fields={change.field: change.after for change in changes}
+        check = f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}"
+        await _send(
+            session.update_listing(
+                listing_id, fields={change.field: change.after for change in changes}
+            ),
+            check=check,
         )
         read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
         _verify(
             [
                 (
                     change,
-                    _as_sent(change.after, _read_field(read_back, change.field, before=current)),
+                    _rows_read(change.after, _read_field(read_back, change.field, before=current)),
                 )
                 for change in changes
             ],
-            check=f"hsctl get {listing_id} --fields {','.join(c.field for c in changes)}",
+            check=check,
         )
         await _after_write(session, listing_id, export=export)
 
@@ -1563,7 +1571,8 @@ def captions(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        await session.update_listing(listing_id, fields={"listingImages": rows})
+        check = f"hsctl get {listing_id} --fields listingImages"
+        await _send(session.update_listing(listing_id, fields={"listingImages": rows}), check=check)
         photos = await _read_back(_photos_by_id(session, listing_id), listing_id=listing_id)
         read_back = dict(photos)
         # A deletion is proved by a photo's absence, and only from a set that still shows
@@ -1573,13 +1582,13 @@ def captions(
             [
                 (
                     change,
-                    _captions_of(read_back[image_id])
-                    if image_id in read_back
-                    else (absent if image_id not in wanted else UNREAD),
+                    absent
+                    if image_id not in read_back and image_id not in wanted
+                    else _captions_read(read_back.get(image_id, {}), change.after),
                 )
                 for change, image_id in planned
             ],
-            check=f"hsctl get {listing_id} --fields listingImages",
+            check=check,
         )
         await _after_write(session, listing_id, export=export)
 
@@ -1648,19 +1657,22 @@ def calendar_set(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        # Every field is named, and the payload builder drops the ones left unset.
-        await session.update_listing_availability(
-            listing_id,
-            start,
-            end,
-            is_available=available,
-            minimum_stay=min_stay,
-            maximum_stay=max_stay,
-            closed_on_arrival=closed_arrival,
-            closed_on_departure=closed_departure,
-            note=note,
-        )
         check = f"hsctl calendar {listing_id} --start {start} --end {end}"
+        # Every field is named, and the payload builder drops the ones left unset.
+        await _send(
+            session.update_listing_availability(
+                listing_id,
+                start,
+                end,
+                is_available=available,
+                minimum_stay=min_stay,
+                maximum_stay=max_stay,
+                closed_on_arrival=closed_arrival,
+                closed_on_departure=closed_departure,
+                note=note,
+            ),
+            check=check,
+        )
         read_back = await _read_back(
             session.get_listing_availability(listing_id, start, end),
             listing_id=listing_id,
@@ -1743,12 +1755,13 @@ def amenities_set(
         axi.emit(shown, notices=notices + _export_intent(listing_id, export=export))
         if not _gate([change], apply=apply, allow_protected=False):
             return
-        await session.update_listing_amenities(listing_id, merged)
+        check = f"hsctl listing-amenities {listing_id}"
+        await _send(session.update_listing_amenities(listing_id, merged), check=check)
         read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
         readable = _has_readable_amenities(read_back)
         _verify(
             [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
-            check=f"hsctl listing-amenities {listing_id}",
+            check=check,
         )
         await _after_write(session, listing_id, export=export)
 
@@ -1876,6 +1889,28 @@ async def _listing(session: HostawaySession, listing_id: int) -> dict[str, Any]:
     return listing
 
 
+async def _send(write: Awaitable[object], *, check: str) -> None:
+    """Send a write, and treat an answer that settles nothing as one.
+
+    A refusal is a refusal and goes up as it is. A success whose body cannot be read is
+    still a success, and the read-back that follows says what came of it. A timeout or a
+    failure on Hostaway's side may have come after the change was stored, so telling the
+    operator to send it again would be a guess.
+    """
+    try:
+        await write
+    except HostawayProtocolError:
+        return
+    except (HostawayTransportError, HostawayServerError) as error:
+        axi.fail(
+            f"Sent, not verified: the write got no usable answer ({error}). "
+            "Whether it landed is not known.",
+            code=SENT_UNVERIFIED_CODE,
+            exit_code=HOSTAWAY_EXIT_CODE,
+            hints=[f"Run `{check}` to see what it carries before re-running"],
+        )
+
+
 async def _read_back(read: Awaitable[T], *, listing_id: int, check: str = "") -> T:
     """Read a listing again after a write was sent, or say the write is unverified.
 
@@ -1934,11 +1969,30 @@ def _verify(observations: Sequence[Observation], *, check: str, extent: str = ""
 def _read_field(listing: Mapping[str, Any], field: str, *, before: Mapping[str, Any]) -> Any:
     """What a listing shows for one field after a write.
 
-    Hostaway accepts a field it does not have and discards it, so one the listing carried
-    neither before nor after was dropped. One it carried before and has now lost was
-    simply not shown.
+    Hostaway accepts a field it does not have and discards it, so a field missing from a
+    listing that still shows everything it carried before was dropped. Missing from one
+    that has lost other fields as well, it was simply not shown.
     """
-    return listing.get(field, UNREAD if field in before else None)
+    return listing.get(field, None if before.keys() <= listing.keys() else UNREAD)
+
+
+def _rows_read(sent: Any, observed: Any) -> Any:
+    """An array field as a read-back shows it, or ``UNREAD`` when its rows show nothing."""
+    if isinstance(sent, list) and isinstance(observed, list) and len(sent) == len(observed):
+        pairs = [
+            (row if isinstance(row, Mapping) else {}, sent_row)
+            for row, sent_row in zip(observed, sent, strict=True)
+            if isinstance(sent_row, Mapping)
+        ]
+        lacking = [row for row, sent_row in pairs if not row.keys() >= sent_row.keys()]
+        if lacking and all(
+            same_value(row[key], value, field=key)
+            for row, sent_row in pairs
+            for key, value in sent_row.items()
+            if key in row
+        ):
+            return UNREAD
+    return _as_sent(sent, observed)
 
 
 def _day_value(day: Mapping[str, Any], change: Change) -> Any:
@@ -2130,12 +2184,14 @@ def _refuse_not_numbers(payload: Mapping[str, Any], *, source: str) -> None:
 def _holds_text(listing: Mapping[str, Any], field: str) -> bool:
     """Does the listing hold words here, so that a value typed for it is text as well?
 
-    Text that reads as a number settles nothing, an ID may arrive as text and is still
-    sent as a number, and a protected field is never sent in another type on a guess.
+    Blank text, or text that reads as a number, settles nothing. An ID may arrive as text
+    and is still sent as a number, and a protected field is never sent in another type on
+    a guess.
     """
     held = listing.get(field)
     return (
         isinstance(held, str)
+        and bool(held.strip())
         and isinstance(_wire_value(held), str)
         and field not in PROTECTED_FIELDS
         and not is_id_field(field)
@@ -2219,6 +2275,17 @@ async def _photos_by_id(
 def _captions_of(image: Mapping[str, Any]) -> dict[str, Any]:
     """The four captions one photo carries, which is what a caption write controls."""
     return {field: image.get(field) for field in CAPTION_FIELDS}
+
+
+def _captions_read(image: Mapping[str, Any], sent: Mapping[str, Any] | None) -> Any:
+    """The captions a photo shows after a write, or ``UNREAD`` when it does not show them.
+
+    With nothing sent the photo was to be deleted, and any photo still there says it was not.
+    """
+    if sent is None or image.keys() >= sent.keys():
+        return _captions_of(image)
+    differs = any(image[key] != value for key, value in sent.items() if key in image)
+    return _captions_of(image) if differs else UNREAD
 
 
 def _sort_order(image: Mapping[str, Any]) -> int:
@@ -2377,8 +2444,7 @@ def _as_sent(sent: Any, observed: Any) -> Any:
 def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     """The same IDs ``listing-amenities`` reads, for a command that merges them.
 
-    A read may print what it could resolve and stop there; a merge may not. An
-    absent array is not an empty one, nor is a row nobody can read an amenity that
+    An absent array is not an empty one, nor is a row nobody can read an amenity that
     is not there, and a write sends the whole set, so a set computed from a guess
     would delete amenities the listing actually has.
     """

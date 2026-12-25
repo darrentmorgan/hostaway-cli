@@ -258,7 +258,7 @@ help[1]:
 
 A read-back that fails, or that does not show the change, proves nothing either way. The field is
 `unverified`, the command says `Sent, not verified` with the code `sent_unverified`, and it exits
-`1`. Look at what the listing carries before sending the write again.
+`1`. An update that times out or meets a failure on Hostaway's side ends the same way. Look at what the listing carries before sending the write again.
 
 ```
 readback[1]{field,result}:
