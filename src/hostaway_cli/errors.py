@@ -30,7 +30,14 @@ from __future__ import annotations
 
 
 class HostawayError(Exception):
-    """Base for all terminal Hostaway-side errors."""
+    """Base for all terminal Hostaway-side errors.
+
+    ``unsettled`` says that an earlier attempt of the same request timed out or met a
+    failure on Hostaway's side, so it may have been carried out whatever the last attempt
+    was told. It matters to a caller that wrote something and to no other.
+    """
+
+    unsettled: bool = False
 
 
 class HostawayStatusError(HostawayError):

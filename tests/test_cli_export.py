@@ -8,10 +8,12 @@ export request actually left.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
 import httpx
+import pytest
 import respx
 from typer.testing import CliRunner
 
@@ -300,3 +302,58 @@ def test_a_write_without_export_says_nothing_about_a_channel(
 
     assert result.exit_code == 0, result.output
     assert "Channel-facing" not in plain(result.stdout)
+
+
+# --- an export that may have gone --------------------------------------------
+
+UNSETTLED = pytest.mark.parametrize(
+    "answer",
+    [httpx.ReadTimeout("slow"), httpx.Response(503), httpx.Response(200, text="<html>OK</html>")],
+    ids=["timeout", "503", "unreadable"],
+)
+
+
+@UNSETTLED
+def test_an_export_that_may_have_gone_is_not_called_failed(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | Exception,
+) -> None:
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[answer])
+
+    result = runner.invoke(app, ["export", "1001", "--apply"], env=cli_env())
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["code"] == "sent_unverified"
+    assert "nothing reached" not in result.stdout
+    assert "Re-run the same command" not in result.stdout
+
+
+@UNSETTLED
+def test_a_write_whose_export_may_have_gone_says_both(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | Exception,
+) -> None:
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+    mock_access_tokens(respx_mock)
+    renamed = villa(1001, name="Villa Saka Retreat")
+    mock_endpoint(
+        respx_mock, "GET", "/listings/1001", steps=[ok(villa(1001, name="Villa Saka")), ok(renamed)]
+    )
+    mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok(renamed)])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[answer])
+
+    result = runner.invoke(
+        app, ["set", "1001", "--name", "Villa Saka Retreat", "--apply", "--export"], env=cli_env()
+    )
+
+    assert result.exit_code == 4, result.output
+    assert toon(result.stdout)["outcome"] == "applied"
+    assert toon(result.stdout)["code"] == "sent_unverified"
+    assert "The write applied and was verified" in toon(result.stdout)["error"]
+    assert "stale on the channel" not in result.stdout

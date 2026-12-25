@@ -67,8 +67,10 @@ hsctl export 1001
 1. Every write prints the listing, surface, account and what it would send (a `changes`
    table; `create` prints its `payload`), then stops with `outcome: dry run - nothing sent`.
    Show that to the person you work for. `export` prints the channel and stops the same way.
-2. `--apply` sends it. The listing is then read back, and `readback` says `stored` or
-   `dropped` for each field.
+2. `--apply` sends it. The listing is then read back, and `readback` says `stored`,
+   `dropped` or `unverified` for each field. Only `outcome: applied` means the whole change
+   was seen on the listing; `unverified` means it was sent and nothing shows what came of it.
+   An update that times out or fails on Hostaway's side stops there with `sent_unverified`.
 3. A **protected field** (price, fees, availability, deleting a photo, every create) also
    needs `--allow-protected`. Add it only when the account owner approved that exact
    change. A refusal naming the flag is not an approval.
@@ -85,9 +87,10 @@ says how to fix it. The exit status says which family it is in:
 | `1` | `auth`, `forbidden`, `not_found`, `rejected`, `rate_limited`, `hostaway_down`, `unreachable`, `protocol`, `dropped`, `sent_unverified`, `export_failed` from `hsctl export` alone, and a failed create's or read-back's own reason |
 | `2` | `usage`, `setup` |
 | `3` | `protected` |
-| `4` | `export_failed` after a write that landed |
+| `4` | after a write that landed: `export_failed`, or `sent_unverified` when the export may have gone |
 
 After `dropped` or `sent_unverified`, do not send the write again: run the `help` command
 to see what the listing carries now. After `create_ambiguous` or `create_no_positive_id`, a
 listing may exist: look for its title with `hsctl listings` before creating again. After
-`export_failed`, retry the export alone; a write before it is already saved.
+`export_failed`, retry the export alone; a write before it is already saved. When an export
+ends in `sent_unverified`, look at the channel before exporting again.

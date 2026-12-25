@@ -182,7 +182,7 @@ hsctl listing-amenities 100001              # one listing's amenities, resolved 
 `reservation-lookup` searches by check-out window, which is required and bounded; add
 `--listing` to narrow it to one listing, or `--reservation-id` (repeatable) to name exact
 reservations by their Hostaway or channel ID. It prints a table of the safe fields below
-and a total per currency; `--fields` picks columns among the safe fields only, and `--json`
+and a total per currency, with cancelled reservations on a line of their own; `--fields` picks columns among the safe fields only, and `--json`
 prints them as JSON for another program.
 
 `reservations-created --since` lists the reservations booked on or after the day of `--since`,
@@ -243,7 +243,8 @@ and the same command with `--blocked` is a protected one.
 
 Every applied write is read back and compared field by field, because Hostaway can accept a
 write, answer success and silently store none of it. A field that did not land is named and
-the command exits non-zero.
+the command exits non-zero. `applied` is printed only when the read-back shows the whole change:
+for `calendar-set`, every day of the range.
 
 ```
 readback[2]{field,result}:
@@ -253,6 +254,19 @@ error: Hostaway reported success and did not store city.
 code: dropped
 help[1]:
   Run `hsctl get 1001 --fields name,city` to see what it carries now
+```
+
+A read-back that fails, or that does not show the change, proves nothing either way. The field is
+`unverified`, the command says `Sent, not verified` with the code `sent_unverified`, and it exits
+`1`. An update that times out or meets a failure on Hostaway's side ends the same way. Look at what the listing carries before sending the write again.
+
+```
+readback[1]{field,result}:
+  availability,unverified
+error: "Sent, not verified: the read-back does not show availability. It shows 1 of the 3 days asked for. Whether the write landed is not known."
+code: sent_unverified
+help[1]:
+  Run `hsctl calendar 1001 --start 2027-02-01 --end 2027-02-03` to see what it carries before re-running
 ```
 
 ### The commands
@@ -403,7 +417,7 @@ A run carrying `--export` is channel-facing, and says so beside the diff rather 
 fact: the notice naming the channel prints in the dry run, where `--apply` is still untyped.
 
 `--export` never fires in a dry run — there is nothing saved to export — and never fires after a
-read-back that found a dropped field. `calendar-set` has no `--export`: availability, stays and
+read-back that found a dropped field or could not verify the write. `calendar-set` has no `--export`: availability, stays and
 closures are booking settings, and those do reach a channel on their own.
 
 If the write lands and the export then fails, the command says both, because the two ask for
@@ -422,6 +436,10 @@ help[1]:
 
 That case exits `4`, its own code: `1` is Hostaway refusing, `2` is a setup problem, `3` is the
 protected-field gate refusing to send. The `code:` line says the same in words.
+
+An export that times out, meets a failure on Hostaway's side or gets an answer nobody can read may
+still have gone. It ends in `sent_unverified` instead: exit `4` after a write that landed, `1` from
+`hsctl export` alone. Look at the channel before exporting again.
 
 ## Trying it without a Hostaway account
 

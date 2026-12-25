@@ -206,7 +206,7 @@ def test_apply_sends_only_the_fields_the_diff_showed_and_reads_the_listing_back(
     assert "dry run" not in result.stdout
 
 
-def test_a_house_default_hostaway_discarded_is_named_and_the_command_fails(
+def test_a_house_default_missing_from_the_read_back_is_named_and_the_command_fails(
     respx_mock: respx.MockRouter,
 ) -> None:
     """Hostaway answers success and stores part of a backfill; the read-back says so."""
@@ -226,9 +226,9 @@ def test_a_house_default_hostaway_discarded_is_named_and_the_command_fails(
 
     assert result.exit_code == 1, result.output
     assert readback(result.stdout)["cancellationPolicyId"] == "stored"
-    assert readback(result.stdout)["marriottCancellationPolicyId"] == "dropped"
-    assert toon(result.stdout)["code"] == "dropped"
-    assert "did not store marriottCancellationPolicyId." in toon(result.stdout)["error"]
+    assert readback(result.stdout)["marriottCancellationPolicyId"] == "unverified"
+    assert toon(result.stdout)["code"] == "sent_unverified"
+    assert "does not show marriottCancellationPolicyId." in toon(result.stdout)["error"]
 
 
 def test_the_configured_markups_stay_out_of_a_backfill_that_did_not_ask_for_them(

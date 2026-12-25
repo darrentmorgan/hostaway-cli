@@ -56,7 +56,9 @@ A write command runs the same six steps:
 4. stop there unless `--apply`; stop with the protected fields named unless
    `--allow-protected` too (`docs/adr/0001`);
 5. send it, then read the listing back and report any field Hostaway accepted and did not
-   store, or say the write is unverified when the read-back itself fails;
+   store, or say the write is unverified when the update times out or meets a failure on
+   Hostaway's side, or the read-back fails or does not show the change - for a calendar
+   range, every day of it;
 6. export, if `--export` was typed and the read-back was clean.
 
 Exit codes are part of the interface, because an operator's next move differs by failure.
@@ -121,8 +123,9 @@ Four modules serve the session rather than a layer of their own:
   become a number is refused.
 - `src/hostaway_cli/_ids.py` - reads and compares an ID in either form Hostaway sends it, a
   number or text. Every comparison, lookup and read-back of an ID goes through it.
-- `src/hostaway_cli/_envelope.py` — the permissive readers for the `{status, result,
-  count}` envelope every Hostaway page arrives in.
+- `src/hostaway_cli/_envelope.py` — the readers for the `{status, result, count}` envelope
+  every Hostaway page arrives in. Rows that cannot be read are refused, never taken for an
+  empty page; a count that cannot be read is zero.
 
 `src/hostaway_cli/__init__.py` is the public surface: `HostawaySession`, the typed errors,
 `PROTECTED_FIELDS`, `SAFE_RESERVATION_FIELDS`, `Surface` and the credential and token-cache

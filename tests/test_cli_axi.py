@@ -278,8 +278,20 @@ def test_reservation_lookup_totals_each_currency_and_says_what_it_could_not_sum(
     found = toon(result.stdout)
     assert found["count"] == 3
     assert found["totals"] == [
-        {"currency": "AUD", "reservations": 2, "priced": 2, "totalPrice": 2355.5},
-        {"currency": "USD", "reservations": 1, "priced": 0, "totalPrice": 0},
+        {
+            "currency": "AUD",
+            "stays": "not cancelled",
+            "reservations": 2,
+            "priced": 2,
+            "totalPrice": 2355.5,
+        },
+        {
+            "currency": "USD",
+            "stays": "not cancelled",
+            "reservations": 1,
+            "priced": 0,
+            "totalPrice": 0,
+        },
     ]
     for planted in ("Jamie Invented", "jamie@example.invalid", "+15550000001"):
         assert planted not in result.stdout
@@ -353,4 +365,5 @@ def test_a_write_whose_read_back_fails_is_reported_sent_and_unverified(
     assert "outcome" not in stopped
     assert diff(result.stdout)["name"] == ("Villa Saka", "Villa Saka Retreat")
     assert put.call_count == 1
-    assert "Run `hsctl get 1001` to see what it carries before re-running" in hints(result.stdout)
+    look = "Run `hsctl get 1001 --fields name` to see what it carries before re-running"
+    assert look in hints(result.stdout)

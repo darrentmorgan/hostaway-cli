@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from hostaway_cli._envelope import readable_count
+from hostaway_cli._envelope import readable_count, readable_rows
 
 REVIEWS = "/reviews"
 
@@ -60,8 +60,8 @@ class _ReviewsMixin:
         }
         params.update({key: value for key, value in named.items() if value is not None})
         data = await self._get(REVIEWS, params=params)
-        result = data.get("result", [])
-        return (result if isinstance(result, list) else []), readable_count(data.get("count"))
+        rows = readable_rows(data, endpoint=REVIEWS, code="invalid_reviews_page")
+        return rows, readable_count(data.get("count"))
 
     async def get_review(self, review_id: int) -> dict[str, Any]:
         """One review in full, as Hostaway holds it."""

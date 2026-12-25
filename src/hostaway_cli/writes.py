@@ -51,7 +51,8 @@ class Change:
 
     ``field`` is the wire key Hostaway carries the value under, because that is
     what the gate and the read-back both match on. ``label`` is what the operator
-    is shown when the wire key is not the word they used.
+    is shown when the wire key is not the word they used. ``typed`` is the text a number
+    was typed as, when nothing said whether it is one: ``1001`` may be a villa's name.
     """
 
     field: str
@@ -59,6 +60,7 @@ class Change:
     after: Any
     label: str | None = None
     secret: bool = False
+    typed: str | None = None
 
     @property
     def name(self) -> str:
@@ -95,44 +97,88 @@ def _shown(change: Change, value: Any) -> Any:
     return value
 
 
-# One field of a write beside the value the listing carries when it is read back.
+class _Marker:
+    """What stands where a value is missing. It is equal to nothing a listing can carry."""
+
+
+# What a read-back observed when it does not show the thing that was written: the day is
+# missing, or the value is nothing the field can hold. It is no evidence either way, so
+# it is neither a stored value nor a dropped one.
+UNREAD = _Marker()
+
+# One field of a write beside the value the listing carries when it is read back, or
+# :data:`UNREAD` when the read-back does not show it.
 Observation = tuple[Change, Any]
 
 STORED = "stored"
 DROPPED = "dropped"
+UNVERIFIED = "unverified"
 
 
 def readback_rows(observations: Sequence[Observation]) -> list[dict[str, str]]:
-    """The read-back, one row per field: stored, or dropped by Hostaway.
+    """The read-back, one row per field: stored, dropped by Hostaway, or unverified.
 
     A field written across a range or across a set of rows is observed once per row
-    and reported once: it landed only if it landed everywhere.
+    and reported once: it is stored only if every row shows it stored. One row that
+    shows another value is proof it was dropped, whatever the unread rows would say.
     """
-    verdicts: dict[str, bool] = {}
-    for change, observed in observations:
-        verdicts[change.name] = verdicts.get(change.name, True) and landed(change, observed)
+    lost, unread = dropped(observations), unverified(observations)
+    names = dict.fromkeys(change.name for change, _ in observations)
     return [
-        {"field": name, "result": STORED if stored else DROPPED}
-        for name, stored in verdicts.items()
+        {
+            "field": name,
+            "result": DROPPED if name in lost else UNVERIFIED if name in unread else STORED,
+        }
+        for name in names
     ]
 
 
 def dropped(observations: Sequence[Observation]) -> list[str]:
-    """The names of the fields the read-back does not show, in the order sent.
+    """The names of the fields the read-back shows under another value, in the order sent.
 
     Hostaway can accept a write, answer success and discard a field, so an applied
     write is not finished until the listing itself says so (docs/adr/0001).
     """
     names: list[str] = []
     for change, observed in observations:
-        if not landed(change, observed) and change.name not in names:
-            names.append(change.name)
+        if observed is UNREAD or landed(change, observed) or change.name in names:
+            continue
+        names.append(change.name)
     return names
 
 
+def unverified(observations: Sequence[Observation]) -> list[str]:
+    """The names of the fields nothing is proved about, in the order sent."""
+    lost = dropped(observations)
+    unread = dict.fromkeys(change.name for change, observed in observations if observed is UNREAD)
+    return [name for name in unread if name not in lost]
+
+
 def landed(change: Change, observed: Any) -> bool:
-    """Whether a read-back value is the one the write sent."""
-    return same_value(observed, change.after, field=change.field)
+    """Whether a read-back value is the one the write sent.
+
+    One number or one piece of text is also itself when it comes back spelled the same
+    under the other type, as it was sent or as it was typed: ``1001`` stored as ``"1001"``
+    was not thrown away. Text sent empty is stored when it comes back null. A protected
+    field gets no such allowance, because money that changes type is worth a look.
+    """
+    if same_value(observed, change.after, field=change.field):
+        return True
+    if change.field in PROTECTED_FIELDS:
+        return False
+    if observed is None:
+        return bool(change.after == "")
+    if not (_scalar(observed) and _scalar(change.after)):
+        return False
+    spellings = {str(change.after), change.typed}
+    if isinstance(change.after, float) and change.after.is_integer():
+        spellings.add(str(int(change.after)))
+    return str(observed) in spellings
+
+
+def _scalar(value: Any) -> bool:
+    """One number or one piece of text. A bool is an int in Python and neither of these."""
+    return isinstance(value, int | float | str) and not isinstance(value, bool)
 
 
 def same_value(observed: Any, sent: Any, *, field: str = "") -> bool:
