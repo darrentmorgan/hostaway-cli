@@ -8,9 +8,11 @@ function over plain data: no HTTP, no session, no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
+
+from hostaway_cli._ids import read_id
 
 BOOKINGCOM_PROPERTY_NAME = "bookingcomPropertyName"
 
@@ -117,4 +119,15 @@ def calendar_update_payload(
 
 def amenity_payload(amenity_ids: list[int]) -> dict[str, Any]:
     """The body that replaces a listing's complete amenity set."""
-    return {"listingAmenities": [{"amenityId": int(a)} for a in amenity_ids]}
+    return {"listingAmenities": [{"amenityId": a} for a in checked_amenity_ids(amenity_ids)]}
+
+
+def checked_amenity_ids(amenity_ids: Sequence[Any]) -> list[int]:
+    """The amenity IDs a caller asked for, or a refusal naming the rule."""
+    checked: list[int] = []
+    for value in amenity_ids:
+        amenity_id = read_id(value)
+        if amenity_id is None:
+            raise ValueError("amenity IDs must be positive integers")
+        checked.append(amenity_id)
+    return checked

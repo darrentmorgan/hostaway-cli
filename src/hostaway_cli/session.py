@@ -23,6 +23,7 @@ from hostaway_cli._bookings import _BookingsMixin
 from hostaway_cli._catalog_reads import _CatalogReadsMixin
 from hostaway_cli._envelope import readable_count
 from hostaway_cli._financials import _FinancialsMixin
+from hostaway_cli._ids import read_id
 from hostaway_cli._images import _ListingImagesMixin
 from hostaway_cli._reviews import _ReviewsMixin
 from hostaway_cli._token import TokenStore
@@ -37,6 +38,7 @@ from hostaway_cli.models import HostawayListingPage
 from hostaway_cli.payloads import (
     amenity_payload,
     calendar_update_payload,
+    checked_amenity_ids,
     listing_update_payload,
 )
 
@@ -273,7 +275,7 @@ class HostawaySession(
         requested IDs in stable order, writes exactly that complete set once, and
         reads the listing back before reporting success.
         """
-        requested = _validated_amenity_ids(amenity_ids)
+        requested = checked_amenity_ids(amenity_ids)
         before = await self.get_listing_readback(listing_id)
         existing = _listing_amenity_ids(before, listing_id=listing_id)
         merged = list(dict.fromkeys(existing + requested))
@@ -329,12 +331,7 @@ class HostawaySession(
             )
         result = body.get("result")
         listing_id = result.get("id") if isinstance(result, dict) else None
-        if (
-            body.get("status") != "success"
-            or isinstance(listing_id, bool)
-            or not isinstance(listing_id, int)
-            or listing_id <= 0
-        ):
+        if body.get("status") != "success" or read_id(listing_id) is None:
             raise HostawayCreateError(
                 "create_no_positive_id",
                 endpoint=LISTINGS,
@@ -379,17 +376,6 @@ class HostawaySession(
         return await self._transport.send_json(method, endpoint, json=json)
 
 
-def _validated_amenity_ids(amenity_ids: Sequence[int]) -> list[int]:
-    """The requested amenity IDs, deduplicated, or a refusal naming the rule."""
-    validated: list[int] = []
-    for amenity_id in amenity_ids:
-        if isinstance(amenity_id, bool) or not isinstance(amenity_id, int) or amenity_id <= 0:
-            raise ValueError("amenity IDs must be positive integers")
-        if amenity_id not in validated:
-            validated.append(amenity_id)
-    return validated
-
-
 def _listing_amenity_ids(listing: Mapping[str, Any], *, listing_id: int) -> list[int]:
     """The amenity IDs a listing carries, refusing anything it cannot read exactly.
 
@@ -417,10 +403,9 @@ def _listing_amenity_ids(listing: Mapping[str, Any], *, listing_id: int) -> list
                 listing_id=listing_id,
                 detail={"index": index, "row": row},
             )
-        amenity_id = row.get("amenityId")
+        value = row.get("amenityId")
+        amenity_id = read_id(row.get("id") if value is None else value)
         if amenity_id is None:
-            amenity_id = row.get("id")
-        if isinstance(amenity_id, bool) or not isinstance(amenity_id, int) or amenity_id <= 0:
             raise HostawayReadbackError(
                 "amenity_readback_invalid",
                 listing_id=listing_id,

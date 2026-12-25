@@ -111,13 +111,16 @@ what makes them differ is the resource rather than the HTTP:
 | `src/hostaway_cli/_images.py` | listing image upload and the read-back that proves it |
 | `src/hostaway_cli/_reviews.py` | reviews, whose query dialect is its own |
 
-Three modules serve the session rather than a layer of their own:
+Four modules serve the session rather than a layer of their own:
 
 - `src/hostaway_cli/models.py` — the strict wire contracts, `HostawayListingPage` and
   `HostawayListingImage`, for the places where a nearly-right value is worse than a wrong
   one.
 - `src/hostaway_cli/catalogs.py` — validation for catalog rows, the name-and-ID pairs a
-  write depends on. Nothing is coerced: an ID that arrives as a string is refused.
+  write depends on. An ID may arrive as a number or as text; one that would have to be altered to
+  become a number is refused.
+- `src/hostaway_cli/_ids.py` - reads and compares an ID in either form Hostaway sends it, a
+  number or text. Every comparison, lookup and read-back of an ID goes through it.
 - `src/hostaway_cli/_envelope.py` — the permissive readers for the `{status, result,
   count}` envelope every Hostaway page arrives in.
 

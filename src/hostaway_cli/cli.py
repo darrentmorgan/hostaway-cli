@@ -27,6 +27,7 @@ import typer
 import yaml
 
 from hostaway_cli import axi
+from hostaway_cli._ids import read_id
 from hostaway_cli.axi import AxiCommand, AxiGroup, Refusal, cell
 from hostaway_cli.config import ConfigError, Configuration, load_config
 from hostaway_cli.credentials import (
@@ -778,8 +779,8 @@ def reservations_created(
             )
             if not page:
                 break
-            last_id = page[-1].get("id")
-            if isinstance(last_id, int) and not isinstance(last_id, bool) and last_id in seen:
+            last_id = read_id(page[-1].get("id"))
+            if last_id in seen:
                 stopped = "repeated_cursor"
                 break
             for row in page:
@@ -798,7 +799,7 @@ def reservations_created(
                         for key, value in safe.items()
                     }
                 )
-            if isinstance(last_id, bool) or not isinstance(last_id, int) or last_id <= 0:
+            if last_id is None:
                 stopped = "invalid_cursor"
                 break
             seen.add(last_id)
@@ -1405,21 +1406,23 @@ def captions(
     wanted = _caption_plan(plan_path)
 
     async def run(session: HostawaySession) -> None:
-        live = sorted(await session.get_listing_photos(listing_id), key=_sort_order)
-        if unknown := sorted(set(wanted) - {int(image["id"]) for image in live}):
+        live = sorted(
+            await _photos_by_id(session, listing_id), key=lambda photo: _sort_order(photo[1])
+        )
+        if unknown := sorted(set(wanted) - {image_id for image_id, _ in live}):
             raise Refusal(
                 f"Plan names photo ids listing {listing_id} does not carry: {unknown}",
                 hints=[f"Run `hsctl get {listing_id} --fields listingImages` for its photo ids"],
             )
-        kept = [image for image in live if int(image["id"]) in wanted]
+        kept = [(image_id, image) for image_id, image in live if image_id in wanted]
         rows = [
             {
-                "id": int(image["id"]),
+                "id": image_id,
                 "url": image["url"],
                 "sortOrder": image["sortOrder"],
-                **dict.fromkeys(CAPTION_FIELDS, wanted[int(image["id"])]),
+                **dict.fromkeys(CAPTION_FIELDS, wanted[image_id]),
             }
-            for image in kept
+            for image_id, image in kept
         ]
         # Each planned change stays paired with the photo it is about, because the
         # read-back has to look that photo up again by ID.
@@ -1428,12 +1431,12 @@ def captions(
                 Change(
                     field="caption",
                     before=_captions_of(image),
-                    after=dict.fromkeys(CAPTION_FIELDS, wanted[int(image["id"])]),
+                    after=dict.fromkeys(CAPTION_FIELDS, wanted[image_id]),
                     label=f"photo {image['sortOrder']}",
                 ),
-                int(image["id"]),
+                image_id,
             )
-            for image in kept
+            for image_id, image in kept
         ] + [
             (
                 Change(
@@ -1442,10 +1445,10 @@ def captions(
                     after=None,
                     label=f"photo {image['sortOrder']}",
                 ),
-                int(image["id"]),
+                image_id,
             )
-            for image in live
-            if int(image["id"]) not in wanted
+            for image_id, image in live
+            if image_id not in wanted
         ]
         changes = [change for change, _ in planned]
         moving = [
@@ -1475,8 +1478,8 @@ def captions(
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
         await session.update_listing(listing_id, fields={"listingImages": rows})
-        photos = await _read_back(session.get_listing_photos(listing_id), listing_id=listing_id)
-        read_back = {int(image["id"]): image for image in photos}
+        photos = await _read_back(_photos_by_id(session, listing_id), listing_id=listing_id)
+        read_back = dict(photos)
         _verify(
             [
                 (change, _captions_of(read_back[image_id]) if image_id in read_back else None)
@@ -1868,7 +1871,7 @@ def _backfill_plan(
         # field an ID and a back-reference of its own, and a bed configuration
         # compared whole would read as a change on a listing that already carries it.
         before = _as_sent(value, listing.get(field))
-        if same_value(before, value):
+        if same_value(before, value, field=field):
             continue
         if not force and config.is_fill_only_if_empty(field) and not _is_empty(before):
             held.append(field)
@@ -1969,13 +1972,39 @@ def _caption_plan(plan_path: Path) -> dict[int, str]:
         raise Refusal(f"Caption plan is not valid JSON: {error}") from error
     if not isinstance(plan, list) or not all(isinstance(row, dict) for row in plan):
         raise Refusal("Caption plan must be a JSON array of {id, caption} objects.")
-    try:
-        wanted = {int(row["id"]): str(row["caption"]) for row in plan}
-    except (KeyError, TypeError, ValueError) as error:
-        raise Refusal(f"Every caption plan row needs id and caption: {error}") from error
+    wanted: dict[int, str] = {}
+    for index, row in enumerate(plan):
+        if absent := [key for key in ("id", "caption") if key not in row]:
+            raise Refusal(
+                f"Every caption plan row needs id and caption: row {index} has no {absent[0]}"
+            )
+        image_id = read_id(row["id"])
+        if image_id is None:
+            raise Refusal(
+                "Every caption plan row needs id and caption: "
+                f"row {index} has id {row['id']!r}, which is not a photo ID"
+            )
+        wanted[image_id] = str(row["caption"])
     if blank := sorted(image_id for image_id, text in wanted.items() if not text.strip()):
         raise Refusal(f"Blank caption for photo ids: {blank}")
     return wanted
+
+
+async def _photos_by_id(
+    session: HostawaySession, listing_id: int
+) -> list[tuple[int, dict[str, Any]]]:
+    """The listing's photos, each beside its ID, or a refusal if one has none readable.
+
+    The caption write replaces the whole photo set, so a photo hsctl cannot name is
+    one it could delete or misreport rather than one it may pass over.
+    """
+    photos: list[tuple[int, dict[str, Any]]] = []
+    for image in await session.get_listing_photos(listing_id):
+        image_id = read_id(image.get("id"))
+        if image_id is None:
+            raise HostawayProtocolError("photo_id_invalid", endpoint=f"/listings/{listing_id}")
+        photos.append((image_id, image))
+    return photos
 
 
 def _captions_of(image: Mapping[str, Any]) -> dict[str, Any]:
@@ -2014,8 +2043,9 @@ def _resolve_catalog(
     resolved: list[int] = []
     for token in tokens:
         text = str(token).strip()
-        if text.isdigit() and int(text) in known:
-            resolved.append(int(text))
+        number = read_id(text)
+        if number is not None and number in known:
+            resolved.append(number)
         elif text.lower() in by_name:
             resolved.append(by_name[text.lower()])
         else:
@@ -2139,13 +2169,15 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     """The same IDs ``listing-amenities`` reads, for a command that merges them.
 
     A read may print what it could resolve and stop there; a merge may not. An
-    absent array is not an empty one, and a write sends the whole set, so a set
-    computed from a guess would delete every amenity the listing actually has.
+    absent array is not an empty one, nor is a row nobody can read an amenity that
+    is not there, and a write sends the whole set, so a set computed from a guess
+    would delete amenities the listing actually has.
     """
-    if not isinstance(listing.get("listingAmenities"), list):
+    rows = listing.get("listingAmenities")
+    if not isinstance(rows, list) or any(_amenity_id(row) is None for row in rows):
         axi.fail(
             f"Listing {listing_id} came back without a readable amenity set; "
-            "refusing to compute a merge that could delete every amenity.",
+            "refusing to compute a merge that could delete amenities it has.",
             code=PROTOCOL_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
             hints=[f"Run `hsctl listing-amenities {listing_id}` to see what Hostaway returns"],
@@ -2347,9 +2379,9 @@ def _listing_amenity_ids(listing: Mapping[str, Any]) -> list[int]:
     can resolve, so a row without one is not counted rather than guessed at.
     """
     rows = listing.get("listingAmenities") or []
-    ids = {
-        row["amenityId"]
-        for row in rows
-        if isinstance(row, dict) and isinstance(row.get("amenityId"), int)
-    }
-    return sorted(ids)
+    return sorted({amenity_id for row in rows if (amenity_id := _amenity_id(row)) is not None})
+
+
+def _amenity_id(row: Any) -> int | None:
+    """The amenity one ``listingAmenities`` row names, or ``None`` when it names none."""
+    return read_id(row.get("amenityId")) if isinstance(row, dict) else None

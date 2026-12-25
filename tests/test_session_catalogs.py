@@ -112,7 +112,8 @@ async def test_an_unknown_cancellation_policy_channel_is_refused_before_any_requ
 # this package will hand back: reading any of them as a usable ID is how an
 # amenity write lands on the wrong amenity.
 UNREADABLE_ROWS: dict[str, Any] = {
-    "an id as a string": [{"id": "11", "name": "Private pool"}],
+    "an id with a leading zero": [{"id": "011", "name": "Private pool"}],
+    "an id that is not a number": [{"id": "pool", "name": "Private pool"}],
     "a missing id": [{"name": "Private pool"}],
     "a zero id": [{"id": 0, "name": "Private pool"}],
     "a negative id": [{"id": -11, "name": "Private pool"}],

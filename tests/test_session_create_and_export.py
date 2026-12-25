@@ -132,7 +132,7 @@ async def test_a_create_that_never_reached_hostaway_is_ambiguous(
         {"status": "success", "result": {}},
         {"status": "success", "result": {"id": 0}},
         {"status": "success", "result": {"id": True}},
-        {"status": "success", "result": {"id": "1001"}},
+        {"status": "success", "result": {"id": "01001"}},
         {"status": "success", "result": [{"id": 1001}]},
     ],
     ids=[
@@ -140,7 +140,7 @@ async def test_a_create_that_never_reached_hostaway_is_ambiguous(
         "no-id",
         "id-not-positive",
         "id-as-a-boolean",
-        "id-as-a-string",
+        "id-with-a-leading-zero",
         "result-not-an-object",
     ],
 )

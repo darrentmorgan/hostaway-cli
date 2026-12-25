@@ -42,7 +42,7 @@ async def export_listing_to_airbnb(session: SupportsAirbnbExport, listing_id: in
     try:
         await session.export_to_airbnb(listing_id)
     except Exception as exc:
-        logger.warning("Airbnb export failed for listing %d: %s", listing_id, exc)
+        logger.warning("Airbnb export failed for listing %s: %s", listing_id, exc)
         return False
-    logger.info("Triggered Airbnb export for listing %d", listing_id)
+    logger.info("Triggered Airbnb export for listing %s", listing_id)
     return True

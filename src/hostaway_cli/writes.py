@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from numbers import Real
 from types import MappingProxyType
 from typing import Any
+
+from hostaway_cli._ids import is_id_field, same_id
 
 # A secret is never printed, on a dry run no more than on an applied write: a diff
 # scrolls into terminal history and screen shares.
@@ -131,21 +132,36 @@ def dropped(observations: Sequence[Observation]) -> list[str]:
 
 def landed(change: Change, observed: Any) -> bool:
     """Whether a read-back value is the one the write sent."""
-    return same_value(observed, change.after)
+    return same_value(observed, change.after, field=change.field)
 
 
-def same_value(observed: Any, sent: Any) -> bool:
+def same_value(observed: Any, sent: Any, *, field: str = "") -> bool:
     """Compare a stored value with a sent one, ignoring what a write never controls.
 
     Hostaway hands every row of a sub-resource array an ``id`` of its own that a
-    write does not send, and answers a number in whatever width it likes, so a
-    literal comparison would report a field dropped on every successful write.
+    write does not send, answers a number in whatever width it likes and an ID as a
+    number or as text, so a literal comparison would report a field dropped on every
+    successful write. ``field`` is the wire key the value is under: only an ID may
+    change type.
     """
     if isinstance(observed, list) and isinstance(sent, list):
-        return _without_row_ids(observed) == _without_row_ids(sent)
-    if isinstance(observed, Real) and isinstance(sent, Real):
-        return float(observed) == float(sent)
-    return bool(observed == sent)
+        return _equal(_without_row_ids(observed), _without_row_ids(sent), field)
+    return _equal(observed, sent, field)
+
+
+def _equal(observed: Any, sent: Any, field: str) -> bool:
+    """Equality all the way down, with an ID equal to itself under either type."""
+    if isinstance(observed, dict) and isinstance(sent, dict):
+        return observed.keys() == sent.keys() and all(
+            _equal(observed[key], value, str(key)) for key, value in sent.items()
+        )
+    if isinstance(observed, list) and isinstance(sent, list):
+        return len(observed) == len(sent) and all(
+            _equal(row, sent_row, field) for row, sent_row in zip(observed, sent, strict=True)
+        )
+    # Plain ``==`` is exact between a whole number and a float; going through
+    # ``float()`` would make neighbouring numbers above 2**53 equal.
+    return same_id(observed, sent) if is_id_field(field) else bool(observed == sent)
 
 
 def _without_row_ids(rows: Sequence[Any]) -> list[Any]:
