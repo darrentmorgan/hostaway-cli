@@ -77,6 +77,7 @@ from hostaway_cli.session import HOSTAWAY_API_BASE_URL, HostawaySession
 from hostaway_cli.surface import Surface, surface_of
 from hostaway_cli.token_cache import TokenCache, TokenCacheError
 from hostaway_cli.writes import (
+    ABSENT,
     DELETES_IMAGE,
     PROTECTED_FIELDS,
     REDACTED,
@@ -1248,7 +1249,13 @@ def set_fields(
         )
         read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
         _verify(
-            [(change, _read_field(read_back, change.field, before=current)) for change in changes],
+            [
+                (
+                    change,
+                    _as_read(change.after, _read_field(read_back, change.field, before=current)),
+                )
+                for change in changes
+            ],
             check=check,
         )
         await _after_write(session, listing_id, export=export)
@@ -1356,7 +1363,7 @@ def create(
         # Every field sent is one a listing carries, so one that is missing was not read.
         _verify(
             [
-                (change, _rows_read(change.after, read_back.get(change.field, UNREAD)))
+                (change, _as_read(change.after, read_back.get(change.field, UNREAD)))
                 for change in changes
             ],
             check=f"hsctl get {listing_id} --full",
@@ -1466,7 +1473,7 @@ def backfill(
             [
                 (
                     change,
-                    _rows_read(change.after, _read_field(read_back, change.field, before=current)),
+                    _as_read(change.after, _read_field(read_back, change.field, before=current)),
                 )
                 for change in changes
             ],
@@ -1977,11 +1984,22 @@ def _read_field(listing: Mapping[str, Any], field: str, *, before: Mapping[str, 
     listing that still shows everything it carried before was dropped. Missing from one
     that has lost other fields as well, it was simply not shown.
     """
-    return listing.get(field, None if before.keys() <= listing.keys() else UNREAD)
+    return listing.get(field, ABSENT if before.keys() <= listing.keys() else UNREAD)
 
 
-def _rows_read(sent: Any, observed: Any) -> Any:
-    """An array field as a read-back shows it, or ``UNREAD`` when its rows show nothing."""
+def _as_read(sent: Any, observed: Any) -> Any:
+    """A field as a read-back shows it, or ``UNREAD`` when what is there shows nothing.
+
+    A name cannot be a list and an amenity set cannot be a word, so an answer of the wrong
+    shape is no evidence. Nor are rows that lack the keys sent, unless a key they do show
+    holds another value.
+    """
+    if observed is ABSENT:
+        return ABSENT
+    if isinstance(sent, list) != isinstance(observed, list) or (
+        isinstance(observed, Mapping) and not isinstance(sent, Mapping)
+    ):
+        return UNREAD
     if isinstance(sent, list) and isinstance(observed, list) and len(sent) == len(observed):
         pairs = [
             (row if isinstance(row, Mapping) else {}, sent_row)

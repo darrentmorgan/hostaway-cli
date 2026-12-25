@@ -34,6 +34,9 @@ from hostaway_cli.errors import (
     HostawayValidationError,
 )
 
+# The failures that come before a request leaves: no connection was ever made for it.
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 
 class HostawayTransport:
     """Authenticated, rate-limited, retrying HTTP transport for one account."""
@@ -92,12 +95,14 @@ class HostawayTransport:
 
         async def request() -> httpx.Response:
             nonlocal unsettled
+            # Outside the ``try``: a token that never came is not a request that went.
+            headers = await self._authorization()
             try:
-                response = await self._authorized_request(
-                    method, endpoint, params=params, json=json
+                response = await self._request(
+                    method, endpoint, headers=headers, params=params, json=json
                 )
-            except httpx.RequestError:
-                unsettled = True
+            except httpx.RequestError as exc:
+                unsettled = unsettled or not isinstance(exc, NEVER_SENT)
                 raise
             unsettled = unsettled or response.is_server_error
             return response
@@ -139,21 +144,26 @@ class HostawayTransport:
         it is mapped, since that is not the caller's request failing.
         """
         try:
-            return await self._authorized_request(method, endpoint, params=params, json=json)
+            headers = await self._authorization()
+            return await self._request(method, endpoint, headers=headers, params=params, json=json)
         except httpx.HTTPStatusError as exc:
             raise _terminal_error(exc, endpoint) from exc
 
-    async def _authorized_request(
+    async def _authorization(self) -> dict[str, str]:
+        """The bearer header for one request, fetching a token first when none is held."""
+        token = await self._token_manager.get_token()
+        return {"Authorization": f"Bearer {token.access_token}"}
+
+    async def _request(
         self,
         method: str,
         endpoint: str,
         *,
+        headers: dict[str, str],
         params: dict[str, Any] | None,
         json: dict[str, Any] | None,
     ) -> httpx.Response:
-        """One bearer-authenticated, rate-limited request. No status mapping."""
-        token = await self._token_manager.get_token()
-        headers = {"Authorization": f"Bearer {token.access_token}"}
+        """One rate-limited request. No status mapping."""
         async with self._rate_limiter.acquire():
             return await self._client.request(
                 method, endpoint, headers=headers, params=params, json=json

@@ -97,14 +97,19 @@ def _shown(change: Change, value: Any) -> Any:
     return value
 
 
-class _Unread:
-    """The type of :data:`UNREAD`, which is equal to nothing a listing can carry."""
+class _Marker:
+    """What stands where a value is missing. It is equal to nothing a listing can carry."""
 
 
 # What a read-back observed when it does not show the thing that was written: the day is
 # missing, or the value is nothing the field can hold. It is no evidence either way, so
 # it is neither a stored value nor a dropped one.
-UNREAD = _Unread()
+UNREAD = _Marker()
+
+# What a read-back observed when the listing is all there and has no such field. Hostaway
+# discards a field it does not have, so this is a dropped one, even when what was sent was
+# empty: a null under the field's own key is a cleared field, and no key is no field.
+ABSENT = _Marker()
 
 # One field of a write beside the value the listing carries when it is read back, or
 # :data:`UNREAD` when the read-back does not show it.
@@ -170,7 +175,10 @@ def landed(change: Change, observed: Any) -> bool:
         return bool(change.after == "")
     if not (_scalar(observed) and _scalar(change.after)):
         return False
-    return str(observed) in {str(change.after), change.typed}
+    spellings = {str(change.after), change.typed}
+    if isinstance(change.after, float) and change.after.is_integer():
+        spellings.add(str(int(change.after)))
+    return str(observed) in spellings
 
 
 def _scalar(value: Any) -> bool:

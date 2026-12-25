@@ -439,6 +439,9 @@ def test_a_write_that_may_have_landed_is_not_handed_back_to_be_sent_again(
         ([httpx.ReadTimeout("slow"), httpx.Response(503), httpx.Response(429)], "sent_unverified"),
         ([httpx.Response(503), httpx.Response(422, json={})], "sent_unverified"),
         ([httpx.ReadTimeout("slow"), httpx.Response(401)], "sent_unverified"),
+        ([httpx.ReadTimeout("slow"), httpx.ConnectError("no route")], "sent_unverified"),
+        ([httpx.ConnectError("no route")], "unreachable"),
+        ([httpx.ConnectTimeout("no route")], "unreachable"),
         ([httpx.Response(429)], "rate_limited"),
         ([httpx.Response(429), httpx.Response(422, json={})], "rejected"),
         ([httpx.Response(401)], "auth"),
@@ -483,6 +486,89 @@ def test_a_token_answer_that_cannot_be_read_is_not_a_write_that_was_accepted(
     assert result.exit_code == 1, result.output
     assert toon(result.stdout)["code"] == "protocol"
     assert days.call_count == 1
+
+
+def test_a_refused_write_whose_new_token_times_out_was_not_sent(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+    mock_endpoint(
+        respx_mock,
+        "POST",
+        "/accessTokens",
+        steps=[token_response(FIRST_TOKEN), httpx.ReadTimeout("slow")],
+    )
+    mock_endpoint(respx_mock, "GET", CALENDAR, steps=[ok([calendar_day(day) for day in DAYS])])
+    mock_endpoint(respx_mock, "PUT", CALENDAR, steps=[httpx.Response(401)])
+
+    result = runner.invoke(app, BLOCK, env=cli_env())
+
+    assert toon(result.stdout)["code"] == "unreachable", result.output
+
+
+@pytest.mark.parametrize("command", ["set", "backfill"])
+def test_clearing_a_field_the_listing_does_not_have_is_not_applied(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str
+) -> None:
+    """A misspelled key is discarded, and its absence is not a cleared field."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001))])
+    mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok({"id": 1001})])
+    config = tmp_path / "config.yaml"
+    config.write_text("house_defaults:\n  externalListngName: ''\n", encoding="utf-8")
+    args = {
+        "set": ["set", "1001", "--field", "externalListngName=", "--apply"],
+        "backfill": ["backfill", "1001", "--apply"],
+    }[command]
+
+    result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=str(config)))
+
+    assert result.exit_code == 1, result.output
+    assert readback(result.stdout) == {"externalListngName": "dropped"}
+
+
+@pytest.mark.parametrize("command", ["set", "backfill"])
+@pytest.mark.parametrize("shown", [{}, [], ["en"], {"value": "en"}])
+def test_one_field_in_a_shape_it_cannot_have_is_not_called_dropped(
+    respx_mock: respx.MockRouter, tmp_path: Path, command: str, shown: Any
+) -> None:
+    field = {"set": "name", "backfill": "language"}[command]
+    carried = {"id": 1001, "name": "Villa Saka", "language": "fr"}
+    args, _ = arrange(
+        respx_mock,
+        command,
+        ok(villa(1001, contactName="", listingImages=[]) | carried | {field: shown}),
+        tmp_path,
+    )
+
+    result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=str(tmp_path / "config.yaml")))
+
+    assert_sent_not_verified(result)
+    assert readback(result.stdout) == {field: "unverified"}
+
+
+@pytest.mark.parametrize("shown", [None, "maintenance", {}])
+def test_a_new_listing_whose_amenity_set_is_no_set_is_not_called_dropped(
+    respx_mock: respx.MockRouter, shown: Any
+) -> None:
+    mock_access_tokens(respx_mock)
+    mock_catalogs(respx_mock)
+    mock_endpoint(respx_mock, "GET", "/listings", steps=[ok(villas(), count=5)])
+    post = mock_endpoint(respx_mock, "POST", "/listings", steps=[ok({"id": NEW_LISTING_ID})])
+    mock_handler(
+        respx_mock,
+        "GET",
+        f"/listings/{NEW_LISTING_ID}",
+        lambda _: ok(sent_body(post) | {"listingAmenities": shown}),
+    )
+
+    result = runner.invoke(
+        app, ["create", DRAFT, "--apply", "--allow-protected"], env=cli_env(HSCTL_CONFIG=CONFIG)
+    )
+
+    assert_sent_not_verified(result)
+    assert readback(result.stdout)["listingAmenities"] == "unverified"
 
 
 def test_a_write_hostaway_refuses_is_a_refusal(respx_mock: respx.MockRouter) -> None:

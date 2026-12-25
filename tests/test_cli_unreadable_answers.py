@@ -309,6 +309,9 @@ def test_the_value_that_was_sent_is_stored_however_it_was_typed(
     [
         (["--max-guests", "8"], "personCapacity", "8", "stored"),
         (["--max-guests", "8"], "personCapacity", "6", "dropped"),
+        (["--bathrooms", "2"], "bathroomsNumber", "2", "stored"),
+        (["--bathrooms", "2.5"], "bathroomsNumber", "2", "dropped"),
+        (["--lat", "-8"], "lat", "-8", "stored"),
         (["--description", ""], "description", None, "stored"),
         (["--description", "Pool villa"], "description", None, "dropped"),
         (["--bedrooms", "4"], "bedroomsNumber", None, "dropped"),
