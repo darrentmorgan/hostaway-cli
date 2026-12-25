@@ -17,6 +17,8 @@ from typing import Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
+from hostaway_cli._ids import read_id
+
 MAX_PAGE_LIMIT = 100
 
 
@@ -25,10 +27,8 @@ def _listing_id(item: Any, index: int) -> int:
     invalid = ValueError(f"pagination_item_invalid:{index}")
     if not isinstance(item, dict):
         raise invalid
-    listing_id = item.get("id")
-    # A bool is an int in Python but never a listing id, and a numeric string is
-    # not one either: accepting either would let a malformed page pass as a scan.
-    if isinstance(listing_id, bool) or not isinstance(listing_id, int) or listing_id <= 0:
+    listing_id = read_id(item.get("id"))
+    if listing_id is None:
         raise invalid
     return listing_id
 

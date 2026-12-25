@@ -1,20 +1,21 @@
 """Validation for the account-scoped catalog rows Hostaway publishes.
 
 A catalog row is the pair a write depends on: the name an operator recognises
-and the numeric ID Hostaway wants.  Every row is validated on the way in and
-nothing is coerced — a row whose ID arrives as ``"11"`` is a row this package
-refuses, because silently reading it as ``11`` is how a write reaches the wrong
-amenity.  Unknown keys are kept, so a caller that wants a category or an icon
-still has it.
+and the numeric ID Hostaway wants.  Every row is validated on the way in.  An ID
+may arrive as ``11`` or as the text ``"11"`` and is handed back as ``11`` either
+way; anything that would have to be altered to become a number, such as ``"011"``,
+is refused, because guessing at one is how a write reaches the wrong amenity.
+Unknown keys are kept, so a caller that wants a category or an icon still has it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, ValidationError
 
+from hostaway_cli._ids import read_id
 from hostaway_cli.errors import HostawayCatalogError
 
 
@@ -23,7 +24,7 @@ class HostawayCatalogItem(BaseModel):
 
     model_config = ConfigDict(extra="allow", strict=True)
 
-    id: StrictInt = Field(..., gt=0)
+    id: Annotated[StrictInt, BeforeValidator(read_id)]
     name: str = Field(..., min_length=1)
 
 

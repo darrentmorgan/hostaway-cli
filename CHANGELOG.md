@@ -6,6 +6,28 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- IDs that Hostaway sends as text (`"1001"`) are read as the same ID as the number. Hostaway
+  is changing the JSON type of its identifiers one endpoint at a time from 23 November 2026,
+  with the values unchanged. Both forms now match in catalogs, listing pages, amenity sets,
+  photo captions, new listings, reservation paging and the read-back after a write. IDs above
+  2^53 are compared exactly.
+- `amenities-set` no longer treats an amenity it cannot read as absent. Hostaway replaces the
+  whole set on every write, so an `--apply` that met amenity IDs as text would have deleted
+  them. A row with no readable amenity ID now stops the command with nothing sent.
+- `reservations-created` pages past the first page when reservation IDs arrive as text.
+
+### Changed
+
+- An ID is never altered to make it fit. `captions` refuses a plan whose photo ID is not a
+  whole number (`501.7` was read as `501`), and `amenities-set --add 07` no longer means `7`.
+- Python API: `get_amenities` and the other catalog reads still return `id` as an `int`, and
+  `HostawayListingPage.listing_ids` still holds `int`. Bodies handed back as Hostaway sent
+  them, such as `get_listing` and `create_listing`, carry IDs in whichever form arrived.
+  `update_listing_amenities` now raises `ValueError` for an ID that is not a positive whole
+  number.
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed

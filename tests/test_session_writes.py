@@ -366,7 +366,7 @@ async def test_a_listing_without_an_amenity_array_cannot_be_merged(
     assert not route.called
 
 
-@pytest.mark.parametrize("amenity_ids", [[0], [-1], [True], ["7"]], ids=str)
+@pytest.mark.parametrize("amenity_ids", [[0], [-1], [True], ["07"], [7.0]], ids=str)
 async def test_merging_refuses_an_id_that_is_not_a_positive_integer(
     respx_mock: respx.MockRouter, amenity_ids: list[object]
 ) -> None:
