@@ -30,6 +30,7 @@ import yaml
 
 from hostaway_cli import axi
 from hostaway_cli._ids import is_id_field, read_id
+from hostaway_cli._token import ACCESS_TOKEN_PATH
 from hostaway_cli.axi import AxiCommand, AxiGroup, Refusal, cell
 from hostaway_cli.config import ConfigError, Configuration, load_config
 from hostaway_cli.credentials import (
@@ -1761,7 +1762,8 @@ def amenities_set(
         readable = _has_readable_amenities(read_back)
         _verify(
             [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
-            check=check,
+            # listing-amenities refuses a set it cannot read; get prints it as it is.
+            check=check if readable else f"hsctl get {listing_id} --full",
         )
         await _after_write(session, listing_id, export=export)
 
@@ -1894,14 +1896,16 @@ async def _send(write: Awaitable[object], *, check: str) -> None:
 
     A refusal is a refusal and goes up as it is. A success whose body cannot be read is
     still a success, and the read-back that follows says what came of it. A timeout or a
-    failure on Hostaway's side may have come after the change was stored, so telling the
-    operator to send it again would be a guess.
+    failure on Hostaway's side, on any attempt, may have come after the change was stored,
+    so telling the operator to send it again would be a guess.
     """
     try:
         await write
-    except HostawayProtocolError:
-        return
-    except (HostawayTransportError, HostawayServerError) as error:
+    except HostawayError as error:
+        if isinstance(error, HostawayProtocolError) and error.endpoint != ACCESS_TOKEN_PATH:
+            return
+        if not error.unsettled:
+            raise
         axi.fail(
             f"Sent, not verified: the write got no usable answer ({error}). "
             "Whether it landed is not known.",
@@ -2002,9 +2006,8 @@ def _day_value(day: Mapping[str, Any], change: Change) -> Any:
     no note. Anything else is a day ``hsctl calendar`` would call unreadable.
     """
     value = day.get(change.field, UNREAD)
-    if isinstance(change.after, str):
-        return "" if value is None else value if isinstance(value, str) else UNREAD
-    return value if isinstance(value, int | float) else UNREAD
+    readable = str | None if isinstance(change.after, str) else int | float
+    return value if isinstance(value, readable) else UNREAD
 
 
 async def _after_write(session: HostawaySession, listing_id: int, *, export: bool) -> None:
@@ -2454,7 +2457,10 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
             "refusing to compute a merge that could delete amenities it has.",
             code=PROTOCOL_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[f"Run `hsctl listing-amenities {listing_id}` to see what Hostaway returns"],
+            hints=[
+                f"Run `hsctl get {listing_id} --fields listingAmenities` to see what "
+                "Hostaway returns"
+            ],
         )
     return _listing_amenity_ids(listing)
 

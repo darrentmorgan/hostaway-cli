@@ -22,6 +22,7 @@ from typer.testing import CliRunner, Result
 
 from hostaway_cli.cli import app
 from hostaway_mocks import (
+    FIRST_TOKEN,
     amenity_catalog,
     calendar_day,
     cli_env,
@@ -34,6 +35,7 @@ from hostaway_mocks import (
     photo,
     readback,
     sent_body,
+    token_response,
     toon,
     villa,
     villas,
@@ -431,6 +433,58 @@ def test_a_write_that_may_have_landed_is_not_handed_back_to_be_sent_again(
     assert "before re-running" in hints(result.stdout)[0]
 
 
+@pytest.mark.parametrize(
+    ("answers", "code"),
+    [
+        ([httpx.ReadTimeout("slow"), httpx.Response(503), httpx.Response(429)], "sent_unverified"),
+        ([httpx.Response(503), httpx.Response(422, json={})], "sent_unverified"),
+        ([httpx.ReadTimeout("slow"), httpx.Response(401)], "sent_unverified"),
+        ([httpx.Response(429)], "rate_limited"),
+        ([httpx.Response(429), httpx.Response(422, json={})], "rejected"),
+        ([httpx.Response(401)], "auth"),
+    ],
+)
+def test_an_early_attempt_that_may_have_landed_is_not_forgotten(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[httpx.Response | Exception],
+    code: str,
+) -> None:
+    """Only the last answer comes back, and an earlier attempt may have blocked the days."""
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", CALENDAR, steps=[ok([calendar_day(day) for day in DAYS])])
+    mock_endpoint(respx_mock, "PUT", CALENDAR, steps=answers)
+
+    result = runner.invoke(app, BLOCK, env=cli_env())
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["code"] == code
+
+
+def test_a_token_answer_that_cannot_be_read_is_not_a_write_that_was_accepted(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """The write got a 401, and the new token never came: Hostaway accepted nothing."""
+    mock_endpoint(
+        respx_mock,
+        "POST",
+        "/accessTokens",
+        steps=[token_response(FIRST_TOKEN), httpx.Response(200, json={})],
+    )
+    days = mock_endpoint(
+        respx_mock, "GET", CALENDAR, steps=[ok([calendar_day(day) for day in DAYS])]
+    )
+    mock_endpoint(respx_mock, "PUT", CALENDAR, steps=[httpx.Response(401)])
+
+    result = runner.invoke(app, BLOCK, env=cli_env())
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["code"] == "protocol"
+    assert days.call_count == 1
+
+
 def test_a_write_hostaway_refuses_is_a_refusal(respx_mock: respx.MockRouter) -> None:
     mock_access_tokens(respx_mock)
     mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001))])
@@ -516,3 +570,5 @@ def test_an_unreadable_amenity_row_after_the_write_is_not_called_a_refused_merge
     assert sent.call_count == 1
     assert_sent_not_verified(result)
     assert readback(result.stdout) == {"amenities": "unverified"}
+    # listing-amenities refuses this set, so the hint may not send anybody there.
+    assert "hsctl get 1001 --full" in hints(result.stdout)[0]

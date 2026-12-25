@@ -24,7 +24,7 @@ Notable changes to `hostaway-cli`, newest first. The format follows
   exit `1`, with the field marked `unverified`. `captions` no longer takes a photo set it
   cannot read as proof that photos were deleted.
 - An update whose own answer cannot be read is now read back instead of ending in `protocol`.
-  One that times out or meets a failure on Hostaway's side ends in `sent_unverified`, not
+  One that times out or meets a failure on Hostaway's side, on any of its attempts, ends in `sent_unverified`, not
   `unreachable` or `hostaway_down`: it may have landed, and the old hint said to send it again.
 - `listings`, `calendar` and `reservation-lookup` stop with code `protocol` when Hostaway's
   answer is not a list of rows. They said 0 and exited `0`. `get` and `listing-amenities` do
@@ -35,7 +35,9 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 - NaN and infinities are refused before the diff, in `set` options, `--field` and drafts. They
   ended in a Python error.
 - `set --field` sends a value as text when the listing holds text there, and no longer calls
-  `externalListingName=1001` dropped when it comes back as `"1001"`.
+  `externalListingName=1001` dropped when it comes back as `"1001"`. Outside protected fields,
+  a number stored as the same text, or text as the same number, counts as stored, and so does
+  text that was cleared and comes back null.
 
 ### Changed
 

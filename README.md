@@ -417,7 +417,7 @@ A run carrying `--export` is channel-facing, and says so beside the diff rather 
 fact: the notice naming the channel prints in the dry run, where `--apply` is still untyped.
 
 `--export` never fires in a dry run — there is nothing saved to export — and never fires after a
-read-back that found a dropped field. `calendar-set` has no `--export`: availability, stays and
+read-back that found a dropped field or could not verify the write. `calendar-set` has no `--export`: availability, stays and
 closures are booking settings, and those do reach a channel on their own.
 
 If the write lands and the export then fails, the command says both, because the two ask for

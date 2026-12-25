@@ -157,19 +157,25 @@ def unverified(observations: Sequence[Observation]) -> list[str]:
 def landed(change: Change, observed: Any) -> bool:
     """Whether a read-back value is the one the write sent.
 
-    Text is also itself when it comes back as the number it spells, and a number typed as
-    text when it comes back in those words: ``1001`` sent as a number and stored as
-    ``"1001"`` is what the operator typed. A protected field gets no such allowance,
-    because money that changes type is worth a look.
+    One number or one piece of text is also itself when it comes back spelled the same
+    under the other type, as it was sent or as it was typed: ``1001`` stored as ``"1001"``
+    was not thrown away. Text sent empty is stored when it comes back null. A protected
+    field gets no such allowance, because money that changes type is worth a look.
     """
     if same_value(observed, change.after, field=change.field):
         return True
-    words = change.after if change.typed is None else change.typed
-    if not isinstance(words, str) or change.field in PROTECTED_FIELDS:
+    if change.field in PROTECTED_FIELDS:
         return False
-    if isinstance(observed, bool) or not isinstance(observed, int | float | str):
+    if observed is None:
+        return bool(change.after == "")
+    if not (_scalar(observed) and _scalar(change.after)):
         return False
-    return str(observed) == words
+    return str(observed) in {str(change.after), change.typed}
+
+
+def _scalar(value: Any) -> bool:
+    """One number or one piece of text. A bool is an int in Python and neither of these."""
+    return isinstance(value, int | float | str) and not isinstance(value, bool)
 
 
 def same_value(observed: Any, sent: Any, *, field: str = "") -> bool:

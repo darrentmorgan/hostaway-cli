@@ -85,28 +85,44 @@ class HostawayTransport:
 
         Returns only a response the caller can read: every terminal outcome —
         a status, an exhausted retry, an unreachable host — leaves as a typed
-        error, so no httpx exception escapes this method.
+        error, so no httpx exception escapes this method. The error says whether an
+        attempt before it may have been carried out (``HostawayError.unsettled``).
         """
+        unsettled = False
+
+        async def request() -> httpx.Response:
+            nonlocal unsettled
+            try:
+                response = await self._authorized_request(
+                    method, endpoint, params=params, json=json
+                )
+            except httpx.RequestError:
+                unsettled = True
+                raise
+            unsettled = unsettled or response.is_server_error
+            return response
 
         async def attempt() -> httpx.Response:
-            response = await self._authorized_request(method, endpoint, params=params, json=json)
+            response = await request()
             if response.status_code == 401:
                 # One forced refresh. If it still 401s, the second response is
                 # raised below and reaches the caller as HostawayAuthError.
                 await self._token_manager.invalidate()
-                response = await self._authorized_request(
-                    method, endpoint, params=params, json=json
-                )
+                response = await request()
             if response.is_error and response.status_code not in TRANSIENT_STATUS:
                 response.raise_for_status()
             return response
 
         try:
-            return await with_retry(attempt)
-        except httpx.HTTPStatusError as exc:
-            raise _terminal_error(exc, endpoint) from exc
-        except httpx.RequestError as exc:
-            raise HostawayTransportError(endpoint=endpoint, cause=type(exc).__name__) from exc
+            try:
+                return await with_retry(attempt)
+            except httpx.HTTPStatusError as exc:
+                raise _terminal_error(exc, endpoint) from exc
+            except httpx.RequestError as exc:
+                raise HostawayTransportError(endpoint=endpoint, cause=type(exc).__name__) from exc
+        except HostawayError as error:
+            error.unsettled = unsettled
+            raise
 
     async def send_once(
         self,

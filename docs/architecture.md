@@ -56,8 +56,9 @@ A write command runs the same six steps:
 4. stop there unless `--apply`; stop with the protected fields named unless
    `--allow-protected` too (`docs/adr/0001`);
 5. send it, then read the listing back and report any field Hostaway accepted and did not
-   store, or say the write is unverified when the update times out, or the read-back fails or
-   does not show the change - for a calendar range, every day of it;
+   store, or say the write is unverified when the update times out or meets a failure on
+   Hostaway's side, or the read-back fails or does not show the change - for a calendar
+   range, every day of it;
 6. export, if `--export` was typed and the read-back was clean.
 
 Exit codes are part of the interface, because an operator's next move differs by failure.

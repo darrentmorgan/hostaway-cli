@@ -293,6 +293,48 @@ def test_a_decimal_is_stored_whichever_type_it_comes_back_in(
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize(
+    ("assignment", "after"), [("weeklyDiscount=0.90", "0.9"), ("instantBookable=true", "1")]
+)
+def test_the_value_that_was_sent_is_stored_however_it_was_typed(
+    respx_mock: respx.MockRouter, assignment: str, after: str
+) -> None:
+    _, result = set_field(respx_mock, assignment, before=None, after=after)
+
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    ("typed", "field", "after", "verdict"),
+    [
+        (["--max-guests", "8"], "personCapacity", "8", "stored"),
+        (["--max-guests", "8"], "personCapacity", "6", "dropped"),
+        (["--description", ""], "description", None, "stored"),
+        (["--description", "Pool villa"], "description", None, "dropped"),
+        (["--bedrooms", "4"], "bedroomsNumber", None, "dropped"),
+    ],
+)
+def test_a_named_option_is_judged_by_its_value_and_not_its_type(
+    respx_mock: respx.MockRouter, typed: list[str], field: str, after: Any, verdict: str
+) -> None:
+    mock_access_tokens(respx_mock)
+    steps = [ok(villa(1001) | {field: "as it was"}), ok(villa(1001) | {field: after})]
+    mock_endpoint(respx_mock, "GET", "/listings/1001", steps=steps)
+    mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok({"id": 1001})])
+
+    result = runner.invoke(app, ["set", "1001", *typed, "--apply"], env=cli_env())
+
+    assert list(readback(result.stdout).values()) == [verdict]
+    assert result.exit_code == (0 if verdict == "stored" else 1), result.output
+
+
+def test_money_that_comes_back_as_text_is_still_reported(respx_mock: respx.MockRouter) -> None:
+    _, result = set_field(respx_mock, "price=575", before=275, after="575")
+
+    assert result.exit_code == 1, result.output
+    assert readback(result.stdout) == {"price": "dropped"}
+
+
 @pytest.mark.parametrize(("after", "verdict"), [(80999, "stored"), (8099, "dropped")])
 def test_a_postal_code_that_comes_back_as_a_number_is_judged_by_its_digits(
     respx_mock: respx.MockRouter, after: int, verdict: str
