@@ -22,7 +22,8 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 - No write is called `applied` or `dropped` on a read-back that does not show it. An empty,
   partial or unreadable read-back now ends in `Sent, not verified`, code `sent_unverified`,
   exit `1`, with the field marked `unverified`. `captions` no longer takes a photo set it
-  cannot read as proof that photos were deleted.
+  cannot read as proof that photos were deleted, and `create` and `backfill` no longer call rows
+  dropped because they came back in another order.
 - An update whose own answer cannot be read is now read back instead of ending in `protocol`.
   One that times out or meets a failure on Hostaway's side, on any of its attempts, ends in `sent_unverified`, not
   `unreachable` or `hostaway_down`: it may have landed, and the old hint said to send it again.

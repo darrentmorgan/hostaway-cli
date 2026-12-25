@@ -2014,7 +2014,25 @@ def _as_read(sent: Any, observed: Any) -> Any:
             if key in row
         ):
             return UNREAD
+        if _same_rows(sent, observed):
+            return sent
     return _as_sent(sent, observed)
+
+
+def _same_rows(sent: Sequence[Any], observed: Sequence[Any]) -> bool:
+    """Do two arrays of one length hold the same rows, whatever order they are in?
+
+    An amenity set has no order, and Hostaway need not hand one back in the order sent.
+    """
+    left = list(observed)
+    for sent_row in sent:
+        for index, row in enumerate(left):
+            if same_value(_as_sent([sent_row], [row]), [sent_row]):
+                del left[index]
+                break
+        else:
+            return False
+    return True
 
 
 def _day_value(day: Mapping[str, Any], change: Change) -> Any:
@@ -2303,10 +2321,12 @@ def _captions_read(image: Mapping[str, Any], sent: Mapping[str, Any] | None) -> 
 
     With nothing sent the photo was to be deleted, and any photo still there says it was not.
     """
-    if sent is None or image.keys() >= sent.keys():
+    if sent is None:
         return _captions_of(image)
-    differs = any(image[key] != value for key, value in sent.items() if key in image)
-    return _captions_of(image) if differs else UNREAD
+    # A caption is text, or null when there is none. Anything else shows nothing.
+    shown = {key: image[key] for key in sent if key in image and isinstance(image[key], str | None)}
+    differs = any(value != sent[key] for key, value in shown.items())
+    return _captions_of(image) if differs or len(shown) == len(sent) else UNREAD
 
 
 def _sort_order(image: Mapping[str, Any]) -> int:

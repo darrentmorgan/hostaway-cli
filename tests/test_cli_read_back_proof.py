@@ -49,6 +49,7 @@ DRAFT = str(FIXTURES / "villa-nira-draft.yaml")
 NEW_LISTING_ID = 1006
 
 LISTING = "/listings/1001"
+CAPTIONS = ("caption", "airbnbCaption", "vrboCaption", "bookingEngineCaption")
 CALENDAR = "/listings/1001/calendar"
 RANGE = ["--start", "2027-02-01", "--end", "2027-02-03"]
 DAYS = ["2027-02-01", "2027-02-02", "2027-02-03"]
@@ -316,7 +317,15 @@ def caption_read_back(
     return result, readback(result.stdout)
 
 
-@pytest.mark.parametrize("row", [{"id": 501}, {"id": 501, "caption": "Pool at dusk"}])
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"id": 501},
+        {"id": 501, "caption": "Pool at dusk"},
+        photo(501, 1) | {key: {} for key in CAPTIONS},
+        photo(501, 1, "Pool at dusk") | {"vrboCaption": []},
+    ],
+)
 def test_a_photo_that_comes_back_without_its_captions_is_not_called_dropped(
     respx_mock: respx.MockRouter, tmp_path: Path, row: dict[str, Any]
 ) -> None:
@@ -342,8 +351,19 @@ def test_a_photo_showing_its_old_caption_was_dropped_whatever_else_is_missing(
         (lambda sent: [None for _ in sent], "unverified"),
         (lambda sent: [{"id": 9100, "quantity": 7} for _ in sent], "dropped"),
         (lambda sent: [{"id": 9100, **row} for row in sent], "stored"),
+        (lambda sent: [{"id": 9100, **row} for row in reversed(sent)], "stored"),
+        (lambda sent: [{"id": 9100, **sent[0]} for _ in sent], "dropped"),
+        (lambda sent: sent[1:], "dropped"),
     ],
-    ids=["rows without their values", "null rows", "another value", "as sent"],
+    ids=[
+        "rows without their values",
+        "null rows",
+        "another value",
+        "as sent",
+        "in another order",
+        "one row repeated",
+        "a row short",
+    ],
 )
 def test_a_new_listing_is_judged_by_what_its_rows_show(
     respx_mock: respx.MockRouter,
