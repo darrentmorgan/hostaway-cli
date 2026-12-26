@@ -8,6 +8,16 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 
 ### Fixed
 
+- `export` and `--export` now report `export_failed` when Hostaway answers HTTP 200 with
+  `{"status": "fail"}`. If an earlier attempt may have queued the export, they report
+  `sent_unverified`. A verified write still counts as applied.
+- An unverified door code or wifi password write now points to Hostaway so the check
+  does not print the secret. An unverified `create` warns that a second run could make
+  a duplicate listing.
+- `dropped` says what the read-back showed without claiming Hostaway reported success.
+- When `amenities-set` cannot read the amenities, it suggests checking just that field
+  or the listing summary if the field is missing. Neither check prints door codes or
+  wifi passwords.
 - Listing drafts show Yes or No in house rules and keep instant booking off for
   `instant_bookable: "no"`, `"false"` or `"off"`. Invalid settings now stop the command.
 - IDs that Hostaway sends as text (`"1001"`) are read as the same ID as the number. Hostaway

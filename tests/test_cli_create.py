@@ -319,7 +319,10 @@ def test_a_field_the_new_listing_did_not_keep_is_named_and_the_command_fails(
     assert readback(result.stdout)["cancellationPolicyId"] == "stored"
     assert readback(result.stdout)["airbnbCancellationPolicyId"] == "dropped"
     assert toon(result.stdout)["code"] == "dropped"
-    assert "did not store airbnbCancellationPolicyId, " in toon(result.stdout)["error"]
+    assert (
+        "The read-back shows a different value for airbnbCancellationPolicyId, "
+        in toon(result.stdout)["error"]
+    )
 
 
 def test_a_name_the_account_already_carries_is_refused_before_anything_is_sent(
@@ -562,7 +565,7 @@ def test_a_draft_key_written_as_the_wrong_kind_of_thing_is_refused_before_any_ca
     ],
     ids=["success without an id", "server error"],
 )
-def test_a_create_that_may_have_landed_sends_the_operator_to_look_before_retrying(
+def test_a_create_that_may_have_landed_warns_about_duplicates(
     respx_mock: respx.MockRouter, answer: httpx.Response
 ) -> None:
     """A listing may exist after either answer, so "nothing was created" would be false."""
@@ -577,7 +580,7 @@ def test_a_create_that_may_have_landed_sends_the_operator_to_look_before_retryin
 
     assert result.exit_code == 1, result.output
     assert toon(result.stdout)["error"].startswith("The create may or may not have happened")
-    assert hints(result.stdout) == [
-        "Run `hsctl listings` and look for the draft's title before running create again"
-    ]
+    hint = hints(result.stdout)[0]
+    assert "hsctl listings" in hint
+    assert "duplicate" in hint
     assert post.call_count == 1

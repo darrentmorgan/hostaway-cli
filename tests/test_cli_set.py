@@ -90,7 +90,7 @@ def test_a_field_hostaway_discarded_is_named_and_the_command_fails(
     assert readback(result.stdout)["name"] == "stored"
     assert readback(result.stdout)["city"] == "dropped"
     assert toon(result.stdout)["code"] == "dropped"
-    assert "did not store city." in toon(result.stdout)["error"]
+    assert "The read-back shows a different value for city." in toon(result.stdout)["error"]
 
 
 def test_a_protected_field_is_refused_without_the_protected_flag(

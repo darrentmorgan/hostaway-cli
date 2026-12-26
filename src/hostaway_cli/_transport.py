@@ -38,6 +38,9 @@ from hostaway_cli.errors import (
 NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
+UNSETTLED = "hostaway.unsettled"
+
+
 class HostawayTransport:
     """Authenticated, rate-limited, retrying HTTP transport for one account."""
 
@@ -120,7 +123,10 @@ class HostawayTransport:
 
         try:
             try:
-                return await with_retry(attempt)
+                response = await with_retry(attempt)
+                # A 2xx body can still refuse the last attempt of a write.
+                response.extensions[UNSETTLED] = unsettled
+                return response
             except httpx.HTTPStatusError as exc:
                 raise _terminal_error(exc, endpoint) from exc
             except httpx.RequestError as exc:

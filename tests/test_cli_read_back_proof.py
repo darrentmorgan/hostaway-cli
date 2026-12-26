@@ -688,7 +688,7 @@ def test_an_unreadable_amenity_row_after_the_write_is_not_called_a_refused_merge
     assert_sent_not_verified(result)
     assert readback(result.stdout) == {"amenities": "unverified"}
     # listing-amenities refuses this set, so the hint may not send anybody there.
-    assert "hsctl get 1001 --full" in hints(result.stdout)[0]
+    assert "hsctl get 1001 --fields listingAmenities" in hints(result.stdout)[0]
 
 
 @pytest.mark.parametrize(
@@ -709,3 +709,72 @@ def test_a_failed_read_back_points_at_the_fields_that_were_written(
 
     assert_sent_not_verified(result)
     assert look in hints(result.stdout)[0]
+
+
+@pytest.mark.parametrize("command", ["set", "backfill"])
+def test_an_unverified_secret_write_points_to_hostaway(
+    respx_mock: respx.MockRouter, command: str
+) -> None:
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(1001)), ok({"id": 1001})])
+    put = mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok({})])
+    if command == "backfill":
+        mock_catalogs(respx_mock)
+        args = ["backfill", "1001", DRAFT, "--apply", "--allow-protected"]
+        field = "wifiPassword"
+    else:
+        args = ["set", "1001", "--door-code", "--apply"]
+        field = "doorSecurityCode"
+    env = cli_env(HSCTL_CONFIG=CONFIG, HSCTL_WIFI_PASSWORD="example", HSCTL_DOOR_CODE="8341")
+
+    result = runner.invoke(app, args, env=env)
+
+    assert field in sent_body(put)
+    assert_sent_not_verified(result)
+    hint = hints(result.stdout)[0]
+    assert "Hostaway" in hint
+    assert "hsctl get" not in hint
+
+
+@pytest.mark.parametrize("answer", ["short", "an error"])
+def test_an_unverified_create_warns_of_a_duplicate_listing(
+    respx_mock: respx.MockRouter, tmp_path: Path, answer: str
+) -> None:
+    args, _ = arrange(respx_mock, "create", awkward(answer)("create"), tmp_path)
+
+    result = runner.invoke(app, args, env=cli_env(HSCTL_CONFIG=CONFIG))
+
+    assert_sent_not_verified(result)
+    hint = hints(result.stdout)[0]
+    assert str(NEW_LISTING_ID) in hint
+    assert "duplicate" in hint
+    assert "before re-running" not in hint
+
+
+def test_an_unreadable_write_answer_does_not_imply_success(
+    respx_mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    args, sent = arrange(respx_mock, "set", ok(villa(1001)), tmp_path)
+    sent.mock(return_value=httpx.Response(200, text="not JSON"))
+
+    result = runner.invoke(app, args, env=cli_env())
+
+    assert toon(result.stdout)["code"] == "dropped"
+    assert "success" not in toon(result.stdout)["error"]
+
+
+def test_missing_amenities_hint_runs_on_the_same_listing(respx_mock: respx.MockRouter) -> None:
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", "/amenities", steps=[ok(amenity_catalog())])
+    listing = {"id": 1001, "doorSecurityCode": "door-secret", "wifiPassword": "wifi-secret"}
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(listing)])
+
+    result = runner.invoke(app, ["amenities-set", "1001", "--add", "4"], env=cli_env())
+
+    assert toon(result.stdout)["code"] == "protocol"
+    command = hints(result.stdout)[0].split("`")[1].split()
+    assert command[:3] == ["hsctl", "get", "1001"]
+    follow_up = runner.invoke(app, command[1:], env=cli_env())
+    assert follow_up.exit_code == 0, follow_up.output
+    assert "door-secret" not in follow_up.stdout
+    assert "wifi-secret" not in follow_up.stdout

@@ -27,9 +27,10 @@ from hostaway_cli._ids import read_id
 from hostaway_cli._images import _ListingImagesMixin
 from hostaway_cli._reviews import _ReviewsMixin
 from hostaway_cli._token import TokenStore
-from hostaway_cli._transport import HostawayTransport
+from hostaway_cli._transport import UNSETTLED, HostawayTransport
 from hostaway_cli.errors import (
     HostawayCreateError,
+    HostawayError,
     HostawayPaginationError,
     HostawayReadbackError,
     create_error_code,
@@ -356,7 +357,12 @@ class HostawaySession(
         # success and must not be read as one.
         if not response.content:
             return {}
-        return self._transport.parse(response, endpoint)
+        answer = self._transport.parse(response, endpoint)
+        if answer.get("status") == "fail" and response.extensions[UNSETTLED]:
+            error = HostawayError("Export retry refused after an earlier attempt may have queued")
+            error.unsettled = True
+            raise error
+        return answer
 
     # --- internals ---------------------------------------------------------
     #

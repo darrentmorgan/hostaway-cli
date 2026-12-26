@@ -68,10 +68,10 @@ The `code:` beside an error names the failure within one exit code - `protected`
 | Code | Meaning |
 | --- | --- |
 | `0` | done, or a dry run that sent nothing |
-| `1` | Hostaway refused or could not be reached |
+| `1` | Hostaway refused or could not be reached, a write was dropped or unverified, or `hsctl export` failed or was unverified |
 | `2` | the environment or the configuration is wrong; nothing was sent |
 | `3` | the write gate refused: a protected field without `--allow-protected` |
-| `4` | the write landed and was read back, but the export did not |
+| `4` | the write was verified, but `--export` failed (`export_failed`) or could not be verified (`sent_unverified`) |
 
 ### What the command layer leans on
 

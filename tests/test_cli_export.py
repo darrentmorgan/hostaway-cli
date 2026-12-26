@@ -78,9 +78,14 @@ def test_a_channel_hsctl_cannot_export_to_is_refused_before_anything_is_sent(
     assert not export.called
 
 
-def test_an_export_hostaway_refused_fails_the_command(respx_mock: respx.MockRouter) -> None:
+@pytest.mark.parametrize(
+    "response", [httpx.Response(404), httpx.Response(200, json={"status": "fail"})]
+)
+def test_an_export_hostaway_refused_fails_the_command(
+    respx_mock: respx.MockRouter, response: httpx.Response
+) -> None:
     mock_access_tokens(respx_mock)
-    mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(404)])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[response])
 
     result = runner.invoke(app, ["export", "1001", "--apply"], env=cli_env())
 
@@ -146,8 +151,12 @@ def test_a_write_without_export_reaches_no_channel(respx_mock: respx.MockRouter)
     assert not export.called
 
 
+@pytest.mark.parametrize(
+    "response", [httpx.Response(404), httpx.Response(200, json={"status": "fail"})]
+)
 def test_an_export_that_failed_after_a_write_still_reports_the_write_as_applied(
     respx_mock: respx.MockRouter,
+    response: httpx.Response,
 ) -> None:
     """The write landed. Saying only "failed" would send the operator to redo it."""
     mock_access_tokens(respx_mock)
@@ -156,7 +165,7 @@ def test_an_export_that_failed_after_a_write_still_reports_the_write_as_applied(
         respx_mock, "GET", "/listings/1001", steps=[ok(villa(1001, name="Villa Saka")), ok(renamed)]
     )
     put = mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok(renamed)])
-    mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(404)])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[response])
 
     result = runner.invoke(
         app, ["set", "1001", "--name", "Villa Saka Retreat", "--apply", "--export"], env=cli_env()
@@ -190,7 +199,7 @@ def test_a_write_hostaway_did_not_store_is_never_exported(respx_mock: respx.Mock
 
     assert result.exit_code == 1, result.output
     assert toon(result.stdout)["code"] == "dropped"
-    assert "did not store name." in toon(result.stdout)["error"]
+    assert "The read-back shows a different value for name." in toon(result.stdout)["error"]
     assert not export.called
 
 
@@ -307,9 +316,14 @@ def test_a_write_without_export_says_nothing_about_a_channel(
 # --- an export that may have gone --------------------------------------------
 
 UNSETTLED = pytest.mark.parametrize(
-    "answer",
-    [httpx.ReadTimeout("slow"), httpx.Response(503), httpx.Response(200, text="<html>OK</html>")],
-    ids=["timeout", "503", "unreadable"],
+    "steps",
+    [
+        [httpx.ReadTimeout("slow")],
+        [httpx.Response(503)],
+        [httpx.Response(200, text="<html>OK</html>")],
+        [httpx.ReadTimeout("slow"), httpx.Response(200, json={"status": "fail"})],
+    ],
+    ids=["timeout", "503", "unreadable", "refused-retry"],
 )
 
 
@@ -317,12 +331,12 @@ UNSETTLED = pytest.mark.parametrize(
 def test_an_export_that_may_have_gone_is_not_called_failed(
     respx_mock: respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
-    answer: httpx.Response | Exception,
+    steps: list[httpx.Response | Exception],
 ) -> None:
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
     mock_access_tokens(respx_mock)
-    mock_endpoint(respx_mock, "POST", EXPORT, steps=[answer])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=steps)
 
     result = runner.invoke(app, ["export", "1001", "--apply"], env=cli_env())
 
@@ -336,7 +350,7 @@ def test_an_export_that_may_have_gone_is_not_called_failed(
 def test_a_write_whose_export_may_have_gone_says_both(
     respx_mock: respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
-    answer: httpx.Response | Exception,
+    steps: list[httpx.Response | Exception],
 ) -> None:
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
@@ -346,7 +360,7 @@ def test_a_write_whose_export_may_have_gone_says_both(
         respx_mock, "GET", "/listings/1001", steps=[ok(villa(1001, name="Villa Saka")), ok(renamed)]
     )
     mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok(renamed)])
-    mock_endpoint(respx_mock, "POST", EXPORT, steps=[answer])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=steps)
 
     result = runner.invoke(
         app, ["set", "1001", "--name", "Villa Saka Retreat", "--apply", "--export"], env=cli_env()
