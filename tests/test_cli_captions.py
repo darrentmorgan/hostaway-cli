@@ -182,4 +182,4 @@ def test_a_caption_hostaway_did_not_store_is_reported(
     assert result.exit_code != 0, result.output
     assert readback(result.stdout)["photo 1"] == "dropped"
     assert toon(result.stdout)["code"] == "dropped"
-    assert "did not store photo 1." in toon(result.stdout)["error"]
+    assert "The read-back shows a different value for photo 1." in toon(result.stdout)["error"]

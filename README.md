@@ -160,8 +160,9 @@ into your agent's skills folder to use it.
 The codes are `usage` and `setup` (exit `2`); `protected` (exit `3`); and, for Hostaway
 refusing or a write it did not keep (exit `1`), `auth`, `forbidden`, `not_found`, `rejected`,
 `rate_limited`, `hostaway_down`, `unreachable`, `protocol`, `dropped` and `sent_unverified`.
-`export_failed` exits `4` when a write landed and its export then failed, and `1` when
-`hsctl export` alone failed. A failed create or read-back carries its own reason as the code:
+An export that failed (`export_failed`) or could not be verified (`sent_unverified`) exits
+`4` after a verified write with `--export`, or `1` for `hsctl export` alone.
+A failed create or read-back carries its own reason as the code:
 after `create_ambiguous` or `create_no_positive_id` a listing may exist, so look before
 creating again.
 
@@ -250,10 +251,10 @@ for `calendar-set`, every day of the range.
 readback[2]{field,result}:
   name,stored
   city,dropped
-error: Hostaway reported success and did not store city.
+error: The read-back shows a different value for city.
 code: dropped
 help[1]:
-  Run `hsctl get 1001 --fields name,city` to see what it carries now
+  Run `hsctl get 1001 --fields name,city` to see what it carries before re-running
 ```
 
 A read-back that fails, or that does not show the change, proves nothing either way. The field is

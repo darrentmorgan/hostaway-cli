@@ -1359,14 +1359,20 @@ def create(
         # Said the moment Hostaway answers: a create cannot be retried, so the new ID
         # has to be on the screen even if everything after it fails.
         axi.emit({"created": listing_id})
-        read_back = await _read_back(_listing(session, listing_id), listing_id=listing_id)
+        check = (
+            f"Check listing {listing_id} in Hostaway. "
+            "Do not run create again. It could make a duplicate listing."
+        )
+        read_back = await _read_back(
+            _listing(session, listing_id), listing_id=listing_id, check=check
+        )
         # Every field sent is one a listing carries, so one that is missing was not read.
         _verify(
             [
                 (change, _as_read(change.after, read_back.get(change.field, UNREAD)))
                 for change in changes
             ],
-            check=f"hsctl get {listing_id} --full",
+            check=check,
         )
         axi.emit({}, hints=[f"Run `hsctl get {listing_id}` to read the new listing"])
 
@@ -1578,7 +1584,7 @@ def captions(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        check = f"hsctl get {listing_id} --fields listingImages"
+        check = _check_command(f"hsctl get {listing_id} --fields listingImages")
         await _send(session.update_listing(listing_id, fields={"listingImages": rows}), check=check)
         photos = await _read_back(
             _photos_by_id(session, listing_id), listing_id=listing_id, check=check
@@ -1666,7 +1672,7 @@ def calendar_set(
         )
         if not _gate(changes, apply=apply, allow_protected=allow_protected):
             return
-        check = f"hsctl calendar {listing_id} --start {start} --end {end}"
+        check = _check_command(f"hsctl calendar {listing_id} --start {start} --end {end}")
         # Every field is named, and the payload builder drops the ones left unset.
         await _send(
             session.update_listing_availability(
@@ -1764,7 +1770,7 @@ def amenities_set(
         axi.emit(shown, notices=notices + _export_intent(listing_id, export=export))
         if not _gate([change], apply=apply, allow_protected=False):
             return
-        check = f"hsctl listing-amenities {listing_id}"
+        check = _check_command(f"hsctl listing-amenities {listing_id}")
         await _send(session.update_listing_amenities(listing_id, merged), check=check)
         read_back = await _read_back(
             _listing(session, listing_id), listing_id=listing_id, check=check
@@ -1773,7 +1779,7 @@ def amenities_set(
         _verify(
             [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
             # listing-amenities refuses a set it cannot read; get prints it as it is.
-            check=check if readable else f"hsctl get {listing_id} --full",
+            check=check if readable else _check_command(f"hsctl get {listing_id} --full"),
         )
         await _after_write(session, listing_id, export=export)
 
@@ -1910,6 +1916,10 @@ async def _listing(session: HostawaySession, listing_id: int) -> dict[str, Any]:
     return listing
 
 
+def _check_command(command: str) -> str:
+    return f"Run `{command}` to see what it carries before re-running"
+
+
 async def _send(write: Awaitable[object], *, check: str) -> None:
     """Send a write, and treat an answer that settles nothing as one.
 
@@ -1930,11 +1940,11 @@ async def _send(write: Awaitable[object], *, check: str) -> None:
             "Whether it landed is not known.",
             code=SENT_UNVERIFIED_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[f"Run `{check}` to see what it carries before re-running"],
+            hints=[check],
         )
 
 
-async def _read_back(read: Awaitable[T], *, listing_id: int, check: str = "") -> T:
+async def _read_back(read: Awaitable[T], *, listing_id: int, check: str) -> T:
     """Read a listing again after a write was sent, or say the write is unverified.
 
     The request has gone by now, so a failed read is not a failed write: it is a
@@ -1949,10 +1959,7 @@ async def _read_back(read: Awaitable[T], *, listing_id: int, check: str = "") ->
             "Whether the write landed is not known.",
             code=SENT_UNVERIFIED_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[
-                f"Run `{check or f'hsctl get {listing_id}'}` to see what it carries "
-                "before re-running"
-            ],
+            hints=[check],
         )
 
 
@@ -1966,10 +1973,10 @@ def _verify(observations: Sequence[Observation], *, check: str, extent: str = ""
     axi.emit({"readback": readback_rows(observations)})
     if missing := dropped(observations):
         axi.fail(
-            f"Hostaway reported success and did not store {', '.join(missing)}.",
+            f"The read-back shows a different value for {', '.join(missing)}.",
             code=DROPPED_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[f"Run `{check}` to see what it carries now"],
+            hints=[check],
         )
     unproved = unverified(observations)
     if unproved or not observations:
@@ -1984,21 +1991,23 @@ def _verify(observations: Sequence[Observation], *, check: str, extent: str = ""
             ),
             code=SENT_UNVERIFIED_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[f"Run `{check}` to see what it carries before re-running"],
+            hints=[check],
         )
     axi.emit({"outcome": APPLIED})
 
 
 def _check_fields(listing_id: int, changes: Sequence[Change], *, before: Mapping[str, Any]) -> str:
-    """The command that shows what a listing carries for the fields a write named.
+    """How to check a write without printing a secret.
 
     ``get --fields`` refuses a key the listing does not carry, and a field that was not
     there before may not be there after, so those are looked for in the whole listing.
     """
     fields = [change.field for change in changes]
+    if SECRET_FIELDS.intersection(fields):
+        return f"Check listing {listing_id} in Hostaway to avoid printing a secret"
     if any(field not in before for field in fields):
-        return f"hsctl get {listing_id} --full"
-    return f"hsctl get {listing_id} --fields {','.join(fields)}"
+        return _check_command(f"hsctl get {listing_id} --full")
+    return _check_command(f"hsctl get {listing_id} --fields {','.join(fields)}")
 
 
 def _as_read(sent: Any, observed: Any) -> Any:
@@ -2529,15 +2538,13 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     would delete amenities the listing actually has.
     """
     if not _has_readable_amenities(listing):
+        view = "--fields listingAmenities" if "listingAmenities" in listing else "--full"
         axi.fail(
             f"Listing {listing_id} came back without a readable amenity set; "
             "refusing to compute a merge that could delete amenities it has.",
             code=PROTOCOL_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[
-                f"Run `hsctl get {listing_id} --fields listingAmenities` to see what "
-                "Hostaway returns"
-            ],
+            hints=[f"Run `hsctl get {listing_id} {view}` to see what Hostaway returns"],
         )
     return _listing_amenity_ids(listing)
 
@@ -2693,7 +2700,10 @@ def _hostaway_failure(error: HostawayError) -> tuple[str, str, list[str]]:
             return (
                 f"The create may or may not have happened ({error.code}).",
                 error.code,
-                ["Run `hsctl listings` and look for the draft's title before running create again"],
+                [
+                    "Run `hsctl listings` and look for the draft's title. "
+                    "Running create again could make a duplicate listing."
+                ],
             )
         return (
             f"Hostaway did not create the listing ({error.code}).",

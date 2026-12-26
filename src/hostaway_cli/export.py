@@ -50,12 +50,15 @@ async def send_airbnb_export(session: SupportsAirbnbExport, listing_id: int) -> 
     ``FAILED`` says that nothing reached the channel.
     """
     try:
-        await session.export_to_airbnb(listing_id)
+        answer = await session.export_to_airbnb(listing_id)
     except Exception as exc:
         logger.warning("Airbnb export failed for listing %s: %s", listing_id, exc)
         unread = isinstance(exc, HostawayProtocolError) and exc.endpoint != ACCESS_TOKEN_PATH
         unsettled = isinstance(exc, HostawayError) and exc.unsettled
         return ExportOutcome.UNVERIFIED if unread or unsettled else ExportOutcome.FAILED
+    if answer.get("status") == "fail":
+        logger.warning("Hostaway refused the Airbnb export for listing %s", listing_id)
+        return ExportOutcome.FAILED
     logger.info("Triggered Airbnb export for listing %s", listing_id)
     return ExportOutcome.TRIGGERED
 
@@ -63,7 +66,7 @@ async def send_airbnb_export(session: SupportsAirbnbExport, listing_id: int) -> 
 async def export_listing_to_airbnb(session: SupportsAirbnbExport, listing_id: int) -> bool:
     """Export a listing, reporting rather than raising if the export fails.
 
-    Returns ``True`` when the export was accepted and ``False`` when it raised.
+    Returns ``True`` when the export was accepted and ``False`` otherwise.
     The exception is swallowed either way: the write it follows has already
     landed, and a flaky export must not fail the caller on top of it. A caller
     that needs the signal branches on the returned bool, and one that has to tell a
