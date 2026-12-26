@@ -189,7 +189,7 @@ def build_create_payload(
         "checkInTimeEnd": _hour_int(check_in.get("latest"), key="check_in.latest"),
         "checkOutTime": _hour_int(check_in.get("check_out"), key="check_in.check_out"),
         "cancellationPolicy": draft.get("cancellation_policy"),
-        "instantBookable": _wire_bool(draft.get("instant_bookable")),
+        "instantBookable": _wire_bool(draft.get("instant_bookable"), key="instant_bookable"),
         "listingAmenities": [{"amenityId": int(amenity_id)} for amenity_id in amenity_ids] or None,
         "listingBedTypes": bed_rows,
         "airbnbName": title,
@@ -441,15 +441,30 @@ def _join_space_and_inventory(draft: Mapping[str, Any]) -> str:
 
 
 def _render_house_rules(rules: Mapping[str, Any]) -> str:
-    return "\n".join(f"{key.replace('_', ' ').title()}: {value}" for key, value in rules.items())
+    lines = []
+    for key, value in rules.items():
+        if isinstance(value, bool):
+            value = "Yes" if value else "No"
+        lines.append(f"{key.replace('_', ' ').title()}: {value}")
+    return "\n".join(lines)
 
 
 def _upper(value: Any) -> str | None:
     return str(value).upper() if value is not None else None
 
 
-def _wire_bool(value: Any) -> int | None:
-    return None if value is None else int(bool(value))
+def _wire_bool(value: Any, *, key: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int) and value in (0, 1):
+        return int(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in ("yes", "true", "on"):
+            return 1
+        if word in ("no", "false", "off"):
+            return 0
+    raise ValueError(f"Invalid {key} {value!r}; expected yes/no, true/false, on/off or 1/0.")
 
 
 def _is_number(value: Any) -> TypeGuard[float]:

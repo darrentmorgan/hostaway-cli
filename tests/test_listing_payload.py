@@ -414,6 +414,40 @@ def test_structure_the_author_meant_survives_unwrapping(text: str) -> None:
     assert create(source)["description"] == text
 
 
+def test_house_rules_render_yaml_booleans_and_keep_quoted_text() -> None:
+    source = yaml.safe_load('house_rules: {pets: no, children: yes, smoking: "no"}')
+    assert create(source)["houseRules"] == "Pets: No\nChildren: Yes\nSmoking: no"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, 1),
+        (False, 0),
+        (1, 1),
+        (0, 0),
+        ("YeS", 1),
+        ("no", 0),
+        ("TRUE", 1),
+        ("False", 0),
+        ("on", 1),
+        ("OFF", 0),
+    ],
+)
+def test_instant_bookable_reads_yes_and_no(value: object, expected: int) -> None:
+    assert create({"instant_bookable": value})["instantBookable"] == expected
+
+
+@pytest.mark.parametrize("value", ["maybe", "", 2, 1.0, []])
+def test_instant_bookable_rejects_invalid_values(value: object) -> None:
+    with pytest.raises(ValueError, match=r"Invalid instant_bookable .*expected.*yes.*no"):
+        create({"instant_bookable": value})
+
+
+def test_missing_instant_bookable_is_omitted() -> None:
+    assert "instantBookable" not in create({})
+
+
 def test_house_rules_keep_one_rule_per_line() -> None:
     """Folding rules into a run-on paragraph is exactly what a guest must not get."""
     assert create()["houseRules"].count("\n") == len(draft()["house_rules"]) - 1

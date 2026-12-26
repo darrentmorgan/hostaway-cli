@@ -8,6 +8,8 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 
 ### Fixed
 
+- Listing drafts show Yes or No in house rules and keep instant booking off for
+  `instant_bookable: "no"`, `"false"` or `"off"`. Invalid settings now stop the command.
 - IDs that Hostaway sends as text (`"1001"`) are read as the same ID as the number. Hostaway
   is changing the JSON type of its identifiers one endpoint at a time from 23 November 2026,
   with the values unchanged. Both forms now match in catalogs, listing pages, amenity sets,
