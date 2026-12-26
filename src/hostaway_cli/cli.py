@@ -1778,8 +1778,7 @@ def amenities_set(
         readable = _has_readable_amenities(read_back)
         _verify(
             [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
-            # listing-amenities refuses a set it cannot read; get prints it as it is.
-            check=check if readable else _check_command(f"hsctl get {listing_id} --full"),
+            check=check if readable else _check_command(_amenity_view(read_back, listing_id)),
         )
         await _after_write(session, listing_id, export=export)
 
@@ -2530,6 +2529,12 @@ def _as_sent(sent: Any, observed: Any) -> Any:
     ]
 
 
+def _amenity_view(listing: Mapping[str, Any], listing_id: int) -> str:
+    """Show only the amenity field, or the summary if that field is missing."""
+    view = f"hsctl get {listing_id}"
+    return f"{view} --fields listingAmenities" if "listingAmenities" in listing else view
+
+
 def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     """The same IDs ``listing-amenities`` reads, for a command that merges them.
 
@@ -2538,13 +2543,12 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     would delete amenities the listing actually has.
     """
     if not _has_readable_amenities(listing):
-        view = "--fields listingAmenities" if "listingAmenities" in listing else "--full"
         axi.fail(
             f"Listing {listing_id} came back without a readable amenity set; "
             "refusing to compute a merge that could delete amenities it has.",
             code=PROTOCOL_CODE,
             exit_code=HOSTAWAY_EXIT_CODE,
-            hints=[f"Run `hsctl get {listing_id} {view}` to see what Hostaway returns"],
+            hints=[f"Run `{_amenity_view(listing, listing_id)}` to see what Hostaway returns"],
         )
     return _listing_amenity_ids(listing)
 

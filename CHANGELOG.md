@@ -9,13 +9,15 @@ Notable changes to `hostaway-cli`, newest first. The format follows
 ### Fixed
 
 - `export` and `--export` now report `export_failed` when Hostaway answers HTTP 200 with
-  `{"status": "fail"}`. A verified write still counts as applied.
+  `{"status": "fail"}`. If an earlier attempt may have queued the export, they report
+  `sent_unverified`. A verified write still counts as applied.
 - An unverified door code or wifi password write now points to Hostaway so the check
   does not print the secret. An unverified `create` warns that a second run could make
   a duplicate listing.
 - `dropped` says what the read-back showed without claiming Hostaway reported success.
-- When a listing lacks `listingAmenities`, `amenities-set` suggests `get --full` so the
-  check works even without that field.
+- When `amenities-set` cannot read the amenities, it suggests checking just that field
+  or the listing summary if the field is missing. Neither check prints door codes or
+  wifi passwords.
 - IDs that Hostaway sends as text (`"1001"`) are read as the same ID as the number. Hostaway
   is changing the JSON type of its identifiers one endpoint at a time from 23 November 2026,
   with the values unchanged. Both forms now match in catalogs, listing pages, amenity sets,

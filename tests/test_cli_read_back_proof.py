@@ -688,7 +688,7 @@ def test_an_unreadable_amenity_row_after_the_write_is_not_called_a_refused_merge
     assert_sent_not_verified(result)
     assert readback(result.stdout) == {"amenities": "unverified"}
     # listing-amenities refuses this set, so the hint may not send anybody there.
-    assert "hsctl get 1001 --full" in hints(result.stdout)[0]
+    assert "hsctl get 1001 --fields listingAmenities" in hints(result.stdout)[0]
 
 
 @pytest.mark.parametrize(
@@ -766,7 +766,8 @@ def test_an_unreadable_write_answer_does_not_imply_success(
 def test_missing_amenities_hint_runs_on_the_same_listing(respx_mock: respx.MockRouter) -> None:
     mock_access_tokens(respx_mock)
     mock_endpoint(respx_mock, "GET", "/amenities", steps=[ok(amenity_catalog())])
-    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok({"id": 1001})])
+    listing = {"id": 1001, "doorSecurityCode": "door-secret", "wifiPassword": "wifi-secret"}
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(listing)])
 
     result = runner.invoke(app, ["amenities-set", "1001", "--add", "4"], env=cli_env())
 
@@ -775,3 +776,5 @@ def test_missing_amenities_hint_runs_on_the_same_listing(respx_mock: respx.MockR
     assert command[:3] == ["hsctl", "get", "1001"]
     follow_up = runner.invoke(app, command[1:], env=cli_env())
     assert follow_up.exit_code == 0, follow_up.output
+    assert "door-secret" not in follow_up.stdout
+    assert "wifi-secret" not in follow_up.stdout
