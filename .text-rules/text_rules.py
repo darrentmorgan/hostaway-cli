@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from fnmatch import fnmatch
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -26,7 +27,7 @@ import shutil
 import subprocess
 import sys
 from typing import cast
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 EM_DASH = "\u2014"
@@ -309,16 +310,24 @@ def api(method: str, path: str, payload: dict[str, str] | None = None) -> object
                       headers={"Accept": "application/vnd.github+json",
                                "Authorization": f"Bearer {os.environ.get('GITHUB_TOKEN', '')}",
                                "X-GitHub-Api-Version": "2022-11-28"})
+    # A disconnected PATCH may already have applied the edit.
+    retry = method == "GET"
     try:
-        with urlopen(request, timeout=30) as response:  # noqa: S310
-            return json.load(response)
+        while True:
+            try:
+                with urlopen(request, timeout=30) as response:  # noqa: S310
+                    return json.load(response)
+            except ConnectionResetError:
+                if not retry:
+                    raise
+                retry = False
     except HTTPError as exc:
         try:
             message = str(github_object(json.load(exc)).get("message", ""))
-        except ValueError:
+        except (OSError, HTTPException, ValueError):
             message = ""
         raise CannotError(f"GitHub answered {exc.code} {message}".strip()) from exc
-    except (URLError, TimeoutError, ValueError) as exc:
+    except (OSError, HTTPException, ValueError) as exc:
         raise CannotError(f"GitHub could not be reached: {exc}") from exc
 
 
@@ -327,8 +336,7 @@ def write(path: str, changes: dict[str, str], what: str) -> None:
         api("PATCH", path, changes)
     except CannotError as exc:
         raise CannotError(
-            f"could not rewrite the em dashes in {what}: {exc}. The job's token needs 'pull-requests: write'; "
-            "a pull_request run from a fork gets a read-only token, so a public repo runs on pull_request_target.",
+            f"could not rewrite the em dashes in {what}: {exc}. The job's token needs 'pull-requests: write'.",
         ) from exc
     print(f"text-rules: rewrote em dashes in {what}.")
 
@@ -337,15 +345,27 @@ def left_alone(what: str) -> None:
     print(f"::notice::text-rules left {what} alone: it holds an Infinitary story, which only the app may edit.")
 
 
-def fix_pull_request(repo: str, number: int) -> list[str]:
+def writable_pr(event: dict[str, object], pr: dict[str, object]) -> bool:
+    base = github_object(event.get("repository")).get("full_name")
+    head = github_object(pr.get("head"))
+    # GITHUB_REPOSITORY can locate the PR for reads, but cannot establish its origin.
+    if not isinstance(base, str) or not base or github_object(head.get("repo")).get("full_name") != base:
+        return False
+    sender = github_object(event.get("sender")).get("login")
+    author = github_object(pr.get("user")).get("login")
+    return "dependabot[bot]" not in (os.environ.get("GITHUB_ACTOR"), sender, author)
+
+
+def fix_pull_request(repo: str, number: int, *, writable: bool) -> list[str]:
     # Read it now, not from the event: a rerun or a later edit makes the payload old.
     pr = github_object(api("GET", f"/repos/{repo}/pulls/{number}"))
     texts = {field: value for field in ("title", "body") if isinstance(value := pr.get(field), str)}
     changes = {field: fix_text(value) for field, value in texts.items() if fix_text(value) != value}
     if changes and holds_story(texts.get("body", "")):
         left_alone("the PR title and description")
-        changes = {}
-    if changes:
+    elif changes and not writable:
+        print("::notice::text-rules cannot rewrite this read-only PR. Replace em dashes in the title or description.")
+    elif changes:
         write(f"/repos/{repo}/pulls/{number}", changes, "the PR " + " and ".join(
             "description" if field == "body" else field for field in changes))
     return [line for field, value in texts.items() for line in breaks(Text(f"PR {field}", value, PR_HOW))]
@@ -421,7 +441,7 @@ def run_event() -> int:
             found = fix_comment(repo, number)
         else:
             warn_files(repo, number, Path.cwd())
-            found = fix_pull_request(repo, number)
+            found = fix_pull_request(repo, number, writable=writable_pr(event, key))
     except CannotError as exc:
         print(f"::error::text-rules {exc}")
         return 1
@@ -438,7 +458,7 @@ WORKFLOW = """\
 name: Text rules
 
 on:
-  {event}:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
   issue_comment:
     types: [created, edited]
@@ -460,8 +480,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{{{ github.token }}}}
 """
-# Never the PR's code: under pull_request_target the job holds a token that can write.
-DEFAULT_BRANCH_REF = "          ref: ${{ github.event.repository.default_branch }}\n"
+# Qualify the branch so a tag of the same name cannot supply the public fixer.
+DEFAULT_BRANCH_REF = "          ref: refs/heads/${{ github.event.repository.default_branch }}\n"
 EXEMPT_HEADER = "# Paths the em dash fixer never changes, one glob per line, such as docs/captured/*.md\n"
 
 HOOKS = {"pre-commit": "fix-staged", "commit-msg": 'fix-message "$1"'}
@@ -535,7 +555,7 @@ def is_public(repo: Path) -> bool | None:
     return not json.loads(done.stdout)["isPrivate"]
 
 
-def install(target: Path, *, update: bool, allow_dirty: bool, public: bool | None) -> int:
+def install(target: Path, *, update: bool, allow_dirty: bool, public: bool | None, hooks_only: bool) -> int:
     repo = Path(git(target, "rev-parse", "--show-toplevel").strip())
     if not allow_dirty and git(repo, "status", "--porcelain", "--untracked-files=no").strip():
         print(f"text-rules: {repo} has uncommitted changes. Commit or stash them, or pass --allow-dirty.")
@@ -544,9 +564,12 @@ def install(target: Path, *, update: bool, allow_dirty: bool, public: bool | Non
     if update and not copy.is_file():
         print(f"text-rules: {copy} is not there to update. Run install without --update.")
         return 2
-    if public is None:
+    workflow = repo / ".github/workflows/text-rules.yml"
+    # An update never adds the job: a repo without it was installed for the hooks alone.
+    hooks_only = hooks_only or (update and not workflow.is_file())
+    if not hooks_only and public is None:
         public = is_public(repo)
-    if public is None:
+    if not hooks_only and public is None:
         print("text-rules: could not read whether the repo is public (gh repo view); pass --public or --private.")
         return 2
     copy.parent.mkdir(exist_ok=True)
@@ -554,11 +577,12 @@ def install(target: Path, *, update: bool, allow_dirty: bool, public: bool | Non
         shutil.copyfile(Path(__file__), copy)
     if not (repo / STATE / "exempt").is_file():
         (repo / STATE / "exempt").write_text(EXEMPT_HEADER, encoding="utf-8")
-    workflow = repo / ".github/workflows/text-rules.yml"
-    workflow.parent.mkdir(parents=True, exist_ok=True)
-    workflow.write_text(WORKFLOW.format(event="pull_request_target" if public else "pull_request",
-                                        ref=DEFAULT_BRANCH_REF if public else ""), encoding="utf-8")
-    print(f"text-rules: wrote {copy.relative_to(repo)} and {workflow.relative_to(repo)}.")
+    if hooks_only:
+        print(f"text-rules: wrote {copy.relative_to(repo)}. Hooks only: no workflow written.")
+    else:
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_text(WORKFLOW.format(ref=DEFAULT_BRANCH_REF if public else ""), encoding="utf-8")
+        print(f"text-rules: wrote {copy.relative_to(repo)} and {workflow.relative_to(repo)}.")
     install_hooks(repo)
     return 0
 
@@ -571,14 +595,16 @@ def main(argv: list[str] | None = None) -> int:
     message.add_argument("file", type=Path)
     setup = commands.add_parser("install", help="copy the fixer, hooks and workflow into a repo")
     setup.add_argument("target", type=Path)
-    setup.add_argument("--update", action="store_true", help="refresh an install already there")
+    setup.add_argument("--update", action="store_true", help="refresh an install already there; adds no workflow where none is")
     setup.add_argument("--allow-dirty", action="store_true", help="run even with uncommitted changes")
     seen = setup.add_mutually_exclusive_group()
     seen.add_argument("--public", action="store_true", dest="public", default=None)
     seen.add_argument("--private", action="store_false", dest="public")
+    seen.add_argument("--hooks-only", action="store_true", help="copy the fixer and hooks, and no workflow")
     args = parser.parse_args(argv)
     if args.command == "install":
-        return install(args.target, update=args.update, allow_dirty=args.allow_dirty, public=args.public)
+        return install(args.target, update=args.update, allow_dirty=args.allow_dirty, public=args.public,
+                       hooks_only=args.hooks_only)
     if args.command == "fix-message":
         fix_message(args.file)
         return 0
