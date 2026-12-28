@@ -42,7 +42,8 @@ RECORD_START = (
     "import atexit, json, os, sys; getattr(sys, 'record_start', None) or atexit.register("
     "lambda env=dict(os.environ), json=json, sys=sys: "
     "open({starts!r}, 'a', encoding='utf-8').write(json.dumps({{"
-    "'argv': sys.orig_argv, 'args': sys.argv[1:], 'isolated': sys.flags.isolated, "
+    "'argv': sys.orig_argv, 'executable': sys.executable, 'args': sys.argv[1:], "
+    "'isolated': sys.flags.isolated, "
     "'env': env, 'cli': getattr(sys.modules.get('hostaway_cli.cli'), '__file__', None)"
     "}}) + chr(10))); sys.record_start = True\n"
 )
@@ -238,7 +239,9 @@ def test_the_runner_reads_reservations_with_the_keys_on_stdin_alone(
     ]
     [started] = _cli_starts(checkout)
     # The python check_checkout verified, under -I, running the checkout's own CLI.
-    assert started["argv"][:3] == [str(checkout.resolve() / ".venv" / "bin" / "python"), "-I", "-c"]
+    # macOS Homebrew Python rewrites orig_argv[0] to its framework binary, so check sys.executable.
+    assert started["executable"] == str(checkout.resolve() / ".venv" / "bin" / "python")
+    assert started["argv"][1:3] == ["-I", "-c"]
     assert started["isolated"] == 1
     assert started["cli"] == str(checkout.resolve() / "src" / "hostaway_cli" / "cli.py")
     assert started["args"] == READ_ARGS
