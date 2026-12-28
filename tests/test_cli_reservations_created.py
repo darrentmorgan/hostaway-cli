@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from aiolimiter import AsyncLimiter
 from typer.testing import CliRunner
 
 from hostaway_cli.cli import app
@@ -17,6 +18,19 @@ from hostaway_mocks import cli_env, mock_access_tokens, mock_endpoint, ok, reser
 
 runner = CliRunner()
 SINCE = ["--since", "2026-07-01T09:30:00"]
+
+
+@pytest.fixture
+def no_rate_limit_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bypass aiolimiter's 15-req/10 s wait in mocked paging tests.
+
+    ``tests/test_session_rate_limit.py`` exercises the real limiter.
+    """
+
+    async def _no_wait(self: AsyncLimiter, amount: float = 1) -> None:
+        return None
+
+    monkeypatch.setattr(AsyncLimiter, "acquire", _no_wait)
 
 
 def test_created_reservations_requests_the_documented_filter_and_cursor(
@@ -66,7 +80,9 @@ def test_created_reservations_stops_on_repeated_cursor(respx_mock: respx.MockRou
     assert len(route.calls) == 2
 
 
-def test_created_reservations_has_a_hard_page_limit(respx_mock: respx.MockRouter) -> None:
+def test_created_reservations_has_a_hard_page_limit(
+    respx_mock: respx.MockRouter, no_rate_limit_wait: None
+) -> None:
     mock_access_tokens(respx_mock)
     pages = [ok([reservation(5000 + i)]) for i in range(21)]
     route = mock_endpoint(respx_mock, "GET", "/reservations", steps=pages)
@@ -122,7 +138,7 @@ def test_created_reservations_never_emits_guest_fields_in_either_output(
 
 @pytest.mark.parametrize("page_count", range(21))
 def test_created_paging_is_bounded_for_each_length_up_to_the_cap(
-    respx_mock: respx.MockRouter, page_count: int
+    respx_mock: respx.MockRouter, page_count: int, no_rate_limit_wait: None
 ) -> None:
     """The task requires a bounded read and a warning whenever the bound stops it."""
     mock_access_tokens(respx_mock)

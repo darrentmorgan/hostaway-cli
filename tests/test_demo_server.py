@@ -32,7 +32,9 @@ runner = CliRunner()
 def sandbox() -> Iterator[str]:
     """The demo server running on a free port, as its base URL."""
     server = fake_hostaway.make_server(port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         yield fake_hostaway.base_url(server)

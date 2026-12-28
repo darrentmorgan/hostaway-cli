@@ -10,16 +10,28 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   checks:
-    name: Python ${{ matrix.python-version }}
+    name: ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        include:
+          - python-version: "3.11"
+            typer: locked
+            label: Python 3.11
+          - python-version: "3.13"
+            typer: locked
+            label: Python 3.13
+          - python-version: "3.11"
+            typer: "0.27.2"
+            label: Python 3.11 (typer 0.27.2)
+          - python-version: "3.13"
+            typer: "0.27.2"
+            label: Python 3.13 (typer 0.27.2)
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,21 +46,26 @@ jobs:
         run: uv sync --locked
 
       - name: Lint
+        if: matrix.typer == 'locked'
         run: uv run ruff check .
 
       - name: Format check
+        if: matrix.typer == 'locked'
         run: uv run ruff format --check .
 
       - name: Type check
+        if: matrix.typer == 'locked'
         run: uv run mypy
 
       - name: Test
+        if: matrix.typer == 'locked'
         run: uv run pytest
 
       - name: Test on the oldest typer allowed
         # uv.lock tests the newest typer in range. hsctl's help reads typer internals
         # that changed shape inside that range, so the floor in pyproject.toml is
         # tested too. --no-sync keeps uv run from putting the locked typer back.
+        if: matrix.typer == '0.27.2'
         run: |
           uv pip install "typer==0.27.2"
           uv run --no-sync pytest
