@@ -11,6 +11,7 @@ import json
 
 import pytest
 import respx
+from aiolimiter import AsyncLimiter
 from typer.testing import CliRunner
 
 from hostaway_cli.cli import app
@@ -20,6 +21,19 @@ from hostaway_mocks import cli_env, mock_access_tokens, mock_endpoint, ok, reser
 runner = CliRunner()
 
 WINDOW = ["--departure-start", "2026-07-01", "--departure-end", "2026-07-31"]
+
+
+@pytest.fixture
+def no_rate_limit_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bypass aiolimiter's 15-req/10 s wait in mocked paging tests.
+
+    ``tests/test_session_rate_limit.py`` exercises the real limiter.
+    """
+
+    async def _no_wait(self: AsyncLimiter, amount: float = 1) -> None:
+        return None
+
+    monkeypatch.setattr(AsyncLimiter, "acquire", _no_wait)
 
 
 def personal_values(booking: dict[str, object]) -> list[str]:
@@ -124,7 +138,7 @@ def test_reservation_lookup_walks_on_while_hostaway_keeps_filling_the_page(
 
 
 def test_reservation_lookup_stops_rather_than_crawl_a_window_without_an_end(
-    respx_mock: respx.MockRouter,
+    respx_mock: respx.MockRouter, no_rate_limit_wait: None
 ) -> None:
     """Every page comes back full: the command gives up and says how to fix it."""
     mock_access_tokens(respx_mock)
