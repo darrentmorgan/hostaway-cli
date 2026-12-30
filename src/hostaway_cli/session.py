@@ -279,14 +279,14 @@ class HostawaySession(
         """
         requested = checked_amenity_ids(amenity_ids)
         before = await self.get_listing_readback(listing_id)
-        existing = _listing_amenity_ids(before, listing_id=listing_id)
+        existing = listing_amenity_ids(before, listing_id=listing_id)
         merged = list(dict.fromkeys(existing + requested))
         if merged == existing:
             return before
 
         await self.update_listing_amenities(listing_id, merged)
         after = await self.get_listing_readback(listing_id)
-        observed = _listing_amenity_ids(after, listing_id=listing_id)
+        observed = listing_amenity_ids(after, listing_id=listing_id)
         missing = [amenity_id for amenity_id in merged if amenity_id not in observed]
         if missing:
             raise HostawayReadbackError(
@@ -383,11 +383,13 @@ class HostawaySession(
         return await self._transport.send_json(method, endpoint, json=json)
 
 
-def _listing_amenity_ids(listing: Mapping[str, Any], *, listing_id: int) -> list[int]:
+def listing_amenity_ids(listing: Mapping[str, Any], *, listing_id: int) -> list[int]:
     """The amenity IDs a listing carries, refusing anything it cannot read exactly.
 
-    An absent array is not an empty one: writing a merged set computed from a
-    guess would delete every amenity the listing actually has.
+    An absent array is not an empty one, and a row's own ``id`` is the attachment ID
+    rather than the catalog amenity ID: only ``amenityId`` names an amenity, and
+    writing a merged set computed from a guess would delete amenities the listing
+    actually has.
     """
     if "listingAmenities" not in listing:
         raise HostawayReadbackError(
@@ -410,8 +412,7 @@ def _listing_amenity_ids(listing: Mapping[str, Any], *, listing_id: int) -> list
                 listing_id=listing_id,
                 detail={"index": index, "row": row},
             )
-        value = row.get("amenityId")
-        amenity_id = read_id(row.get("id") if value is None else value)
+        amenity_id = read_id(row.get("amenityId"))
         if amenity_id is None:
             raise HostawayReadbackError(
                 "amenity_readback_invalid",
