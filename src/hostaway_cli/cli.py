@@ -73,7 +73,7 @@ from hostaway_cli.reservations import (
     reservation_identities,
     safe_reservation,
 )
-from hostaway_cli.session import HOSTAWAY_API_BASE_URL, HostawaySession
+from hostaway_cli.session import HOSTAWAY_API_BASE_URL, HostawaySession, listing_amenity_ids
 from hostaway_cli.surface import Surface, surface_of
 from hostaway_cli.token_cache import TokenCache, TokenCacheError
 from hostaway_cli.writes import (
@@ -629,9 +629,8 @@ def get(
 def _listing_summary(listing_id: int, listing: Mapping[str, Any]) -> None:
     """The default ``get`` view: the key fields, two counts, and a cut description."""
     data: dict[str, Any] = {key: cell(listing.get(key)) for key in LISTING_SUMMARY_FIELDS}
-    data["amenities"] = (
-        len(_listing_amenity_ids(listing)) if _has_readable_amenities(listing) else None
-    )
+    amenity_ids = _read_amenity_ids(listing, listing_id)
+    data["amenities"] = len(amenity_ids) if amenity_ids is not None else None
     images = listing.get("listingImages")
     data["photos"] = len(images) if isinstance(images, list) else None
     hints = [
@@ -728,9 +727,9 @@ def listing_amenities(listing_id: int = typer.Argument(..., help="Hostaway listi
         # Every catalog row is validated by the session, so both keys are there.
         names = {row["id"]: row["name"] for row in catalog}
         listing = await _listing(session, listing_id)
-        if not _has_readable_amenities(listing):
+        amenity_ids = _read_amenity_ids(listing, listing_id)
+        if amenity_ids is None:
             raise HostawayProtocolError("amenity_set_invalid", endpoint=f"/listings/{listing_id}")
-        amenity_ids = _listing_amenity_ids(listing)
         hints = [
             f'Run `hsctl amenities-set {listing_id} --add "<name>"` or '
             "`--remove <id>` to change the set"
@@ -1775,10 +1774,14 @@ def amenities_set(
         read_back = await _read_back(
             _listing(session, listing_id), listing_id=listing_id, check=check
         )
-        readable = _has_readable_amenities(read_back)
+        observed = _read_amenity_ids(read_back, listing_id)
         _verify(
-            [(change, _listing_amenity_ids(read_back) if readable else UNREAD)],
-            check=check if readable else _check_command(_amenity_view(read_back, listing_id)),
+            [(change, observed if observed is not None else UNREAD)],
+            check=(
+                check
+                if observed is not None
+                else _check_command(_amenity_view(read_back, listing_id))
+            ),
         )
         await _after_write(session, listing_id, export=export)
 
@@ -2542,7 +2545,8 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
     is not there, and a write sends the whole set, so a set computed from a guess
     would delete amenities the listing actually has.
     """
-    if not _has_readable_amenities(listing):
+    amenity_ids = _read_amenity_ids(listing, listing_id)
+    if amenity_ids is None:
         axi.fail(
             f"Listing {listing_id} came back without a readable amenity set; "
             "refusing to compute a merge that could delete amenities it has.",
@@ -2550,13 +2554,15 @@ def _amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int]:
             exit_code=HOSTAWAY_EXIT_CODE,
             hints=[f"Run `{_amenity_view(listing, listing_id)}` to see what Hostaway returns"],
         )
-    return _listing_amenity_ids(listing)
+    return amenity_ids
 
 
-def _has_readable_amenities(listing: Mapping[str, Any]) -> bool:
-    """Does the listing carry an amenity set with every amenity in it named?"""
-    rows = listing.get("listingAmenities")
-    return isinstance(rows, list) and all(_amenity_id(row) is not None for row in rows)
+def _read_amenity_ids(listing: Mapping[str, Any], listing_id: int) -> list[int] | None:
+    """Sorted unique amenity IDs from the shared strict reader, or ``None`` if unreadable."""
+    try:
+        return sorted(listing_amenity_ids(listing, listing_id=listing_id))
+    except HostawayReadbackError:
+        return None
 
 
 def _amenity_notices(
@@ -2746,19 +2752,3 @@ def _announce(credentials: Credentials) -> None:
         fg=typer.colors.RED if surface is Surface.LIVE else typer.colors.CYAN,
         err=True,
     )
-
-
-def _listing_amenity_ids(listing: Mapping[str, Any]) -> list[int]:
-    """The amenity IDs a listing carries, in ascending order.
-
-    A row's own ``id`` is the ID of the *attachment* of an amenity to this
-    listing, not of the amenity: only ``amenityId`` names something the catalog
-    can resolve, so a row without one is not counted rather than guessed at.
-    """
-    rows = listing.get("listingAmenities") or []
-    return sorted({amenity_id for row in rows if (amenity_id := _amenity_id(row)) is not None})
-
-
-def _amenity_id(row: Any) -> int | None:
-    """The amenity one ``listingAmenities`` row names, or ``None`` when it names none."""
-    return read_id(row.get("amenityId")) if isinstance(row, dict) else None
