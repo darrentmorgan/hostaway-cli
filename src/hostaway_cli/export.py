@@ -11,8 +11,7 @@ import logging
 from enum import StrEnum
 from typing import Protocol
 
-from hostaway_cli._token import ACCESS_TOKEN_PATH
-from hostaway_cli.errors import HostawayError, HostawayProtocolError
+from hostaway_cli.errors import HostawayError
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +49,11 @@ async def send_airbnb_export(session: SupportsAirbnbExport, listing_id: int) -> 
     ``FAILED`` says that nothing reached the channel.
     """
     try:
-        answer = await session.export_to_airbnb(listing_id)
+        await session.export_to_airbnb(listing_id)
     except Exception as exc:
         logger.warning("Airbnb export failed for listing %s: %s", listing_id, exc)
-        unread = isinstance(exc, HostawayProtocolError) and exc.endpoint != ACCESS_TOKEN_PATH
         unsettled = isinstance(exc, HostawayError) and exc.unsettled
-        return ExportOutcome.UNVERIFIED if unread or unsettled else ExportOutcome.FAILED
-    if answer.get("status") == "fail":
-        logger.warning("Hostaway refused the Airbnb export for listing %s", listing_id)
-        return ExportOutcome.FAILED
+        return ExportOutcome.UNVERIFIED if unsettled else ExportOutcome.FAILED
     logger.info("Triggered Airbnb export for listing %s", listing_id)
     return ExportOutcome.TRIGGERED
 

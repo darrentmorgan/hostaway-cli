@@ -7,6 +7,7 @@ and every ambiguous outcome is reported as ambiguous rather than guessed at.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -16,10 +17,12 @@ import respx
 from hostaway_cli import (
     HostawayAuthError,
     HostawayCreateError,
+    HostawayError,
     HostawayNotFoundError,
+    HostawayProtocolError,
     HostawaySession,
 )
-from hostaway_cli.export import export_listing_to_airbnb
+from hostaway_cli.export import ExportOutcome, export_listing_to_airbnb, send_airbnb_export
 from hostaway_mocks import (
     ACCESS_TOKEN_PATH,
     ACCOUNT_ID,
@@ -252,6 +255,115 @@ async def test_the_export_helper_reports_a_failure_without_undoing_the_write(
         assert await export_listing_to_airbnb(session(), VILLA_ID) is False
 
     assert str(VILLA_ID) in caplog.text
+
+
+async def test_export_status_fail_raises_settled_error(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """Hostaway refused the export cleanly; session owns status == 'fail'."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(200, json={"status": "fail"})])
+
+    with pytest.raises(HostawayError) as caught:
+        await session().export_to_airbnb(VILLA_ID)
+
+    assert caught.value.unsettled is False
+
+
+async def test_export_unreadable_body_is_unsettled_protocol_error(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """A 2xx body that cannot be parsed leaves the export unsettled."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(200, text="<html>OK</html>")])
+
+    with pytest.raises(HostawayProtocolError) as caught:
+        await session().export_to_airbnb(VILLA_ID)
+
+    assert caught.value.endpoint == EXPORT
+    assert caught.value.unsettled is True
+
+
+async def test_export_token_body_invalid_is_settled_protocol_error(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """A junk token body failed before the export left: settled, naming the token path."""
+    mock_endpoint(respx_mock, "POST", ACCESS_TOKEN_PATH, steps=[httpx.Response(200, json={})])
+    route = mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(204)])
+
+    with pytest.raises(HostawayProtocolError) as caught:
+        await session().export_to_airbnb(VILLA_ID)
+
+    assert caught.value.endpoint == ACCESS_TOKEN_PATH
+    assert caught.value.unsettled is False
+    assert not route.called
+
+
+async def test_export_retry_sequences_preserve_unsettled_state(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bounded check across all 1-to-3-attempt export retry prefixes and terminals."""
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda *_, **__: real_sleep(0))
+
+    def step(kind: str) -> httpx.Response | Exception:
+        if kind == "connect":
+            return httpx.ConnectError("no route")
+        if kind == "timeout":
+            return httpx.ReadTimeout("slow")
+        if kind == "408":
+            return httpx.Response(408)
+        if kind == "503":
+            return httpx.Response(503)
+        if kind == "404":
+            return httpx.Response(404)
+        if kind == "fail":
+            return httpx.Response(200, json={"status": "fail"})
+        if kind == "html":
+            return httpx.Response(200, text="<html>OK</html>")
+        return httpx.Response(204)
+
+    transients = ("connect", "timeout", "503")
+    terminals = ("408", "404", "fail", "html", "204")
+    prefixes: list[tuple[str, ...]] = [()]
+    prefixes.extend((first,) for first in transients)
+    prefixes.extend((first, second) for first in transients for second in transients)
+
+    mock_access_tokens(respx_mock)
+    for prefix in prefixes:
+        prior_unsettled = any(kind in {"timeout", "503"} for kind in prefix)
+        for terminal in terminals:
+            steps = [step(kind) for kind in (*prefix, terminal)]
+            mock_endpoint(respx_mock, "POST", EXPORT, steps=steps)
+            if terminal == "204":
+                client = session()
+                try:
+                    assert await send_airbnb_export(client, VILLA_ID) is ExportOutcome.TRIGGERED
+                finally:
+                    await client.aclose()
+                continue
+            expected_unsettled = prior_unsettled or terminal in {"408", "html"}
+            expected_outcome = (
+                ExportOutcome.UNVERIFIED if expected_unsettled else ExportOutcome.FAILED
+            )
+            client = session()
+            try:
+                with pytest.raises(HostawayError) as caught:
+                    await client.export_to_airbnb(VILLA_ID)
+                assert caught.value.unsettled is expected_unsettled, (prefix, terminal)
+            finally:
+                await client.aclose()
+
+            mock_endpoint(respx_mock, "POST", EXPORT, steps=[step(k) for k in (*prefix, terminal)])
+            client = session()
+            try:
+                assert await send_airbnb_export(client, VILLA_ID) is expected_outcome, (
+                    prefix,
+                    terminal,
+                )
+            finally:
+                await client.aclose()
 
 
 async def test_the_session_closes_its_connections(respx_mock: respx.MockRouter) -> None:

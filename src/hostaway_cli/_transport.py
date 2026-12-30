@@ -38,9 +38,6 @@ from hostaway_cli.errors import (
 NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
-UNSETTLED = "hostaway.unsettled"
-
-
 class HostawayTransport:
     """Authenticated, rate-limited, retrying HTTP transport for one account."""
 
@@ -94,6 +91,24 @@ class HostawayTransport:
         error, so no httpx exception escapes this method. The error says whether an
         attempt before it may have been carried out (``HostawayError.unsettled``).
         """
+        response, _ = await self.send_with_settlement(method, endpoint, params=params, json=json)
+        return response
+
+    async def send_with_settlement(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+    ) -> tuple[httpx.Response, bool]:
+        """Send one request and report whether an earlier attempt may have landed.
+
+        A 2xx body can still refuse the last attempt of a write or export after an
+        earlier attempt timed out or failed on Hostaway's side, so callers that
+        interpret a 2xx body receive the flag directly without attaching it to the
+        response.
+        """
         unsettled = False
 
         async def request() -> httpx.Response:
@@ -124,9 +139,7 @@ class HostawayTransport:
         try:
             try:
                 response = await with_retry(attempt)
-                # A 2xx body can still refuse the last attempt of a write.
-                response.extensions[UNSETTLED] = unsettled
-                return response
+                return response, unsettled
             except httpx.HTTPStatusError as exc:
                 raise _terminal_error(exc, endpoint) from exc
             except httpx.RequestError as exc:
@@ -186,17 +199,22 @@ class HostawayTransport:
 
     @staticmethod
     def parse(response: httpx.Response, endpoint: str) -> dict[str, Any]:
-        """The JSON object Hostaway answered with, or a protocol error."""
+        """The JSON object Hostaway answered with, or a post-send protocol error."""
         try:
             body = response.json()
         except (TypeError, ValueError) as exc:
-            raise HostawayProtocolError(
+            error = HostawayProtocolError(
                 "response_body_invalid", endpoint=endpoint, detail=response.text
-            ) from exc
+            )
+            # Only reached after Hostaway answered this endpoint; token failures stay settled.
+            error.unsettled = True
+            raise error from exc
         if not isinstance(body, dict):
-            raise HostawayProtocolError(
+            error = HostawayProtocolError(
                 "response_body_not_an_object", endpoint=endpoint, detail=body
             )
+            error.unsettled = True
+            raise error
         parsed: dict[str, Any] = body
         return parsed
 
