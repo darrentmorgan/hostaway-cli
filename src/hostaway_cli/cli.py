@@ -30,7 +30,6 @@ import yaml
 
 from hostaway_cli import axi
 from hostaway_cli._ids import is_id_field, read_id
-from hostaway_cli._token import ACCESS_TOKEN_PATH
 from hostaway_cli.axi import AxiCommand, AxiGroup, Refusal, cell
 from hostaway_cli.config import ConfigError, Configuration, load_config
 from hostaway_cli.credentials import (
@@ -1813,21 +1812,8 @@ def export(
             axi.emit({"outcome": DRY_RUN}, hints=[RERUN_WITH_APPLY])
             return
         outcome = await send_airbnb_export(session, listing_id)
-        if outcome is ExportOutcome.UNVERIFIED:
-            axi.fail(
-                f"Sent, not verified: the export to {channel.value} got no usable answer. "
-                "Whether it reached the channel is not known.",
-                code=SENT_UNVERIFIED_CODE,
-                exit_code=HOSTAWAY_EXIT_CODE,
-                hints=[EXPORT_CHECK],
-            )
-        if outcome is ExportOutcome.FAILED:
-            axi.fail(
-                f"Export to {channel.value} failed - nothing reached the channel.",
-                code=EXPORT_FAILED_CODE,
-                exit_code=HOSTAWAY_EXIT_CODE,
-                hints=["Re-run the same command; if it fails again, run `hsctl doctor`"],
-            )
+        if outcome is not ExportOutcome.TRIGGERED:
+            _fail_export(outcome, listing_id=listing_id, channel=channel)
         axi.emit({"outcome": _triggered(channel)})
 
     _with_session(run)
@@ -1933,10 +1919,10 @@ async def _send(write: Awaitable[object], *, check: str) -> None:
     try:
         await write
     except HostawayError as error:
-        if isinstance(error, HostawayProtocolError) and error.endpoint != ACCESS_TOKEN_PATH:
-            return
         if not error.unsettled:
             raise
+        if isinstance(error, HostawayProtocolError):
+            return
         axi.fail(
             f"Sent, not verified: the write got no usable answer ({error}). "
             "Whether it landed is not known.",
@@ -2104,27 +2090,54 @@ async def _after_write(session: HostawaySession, listing_id: int, *, export: boo
         )
         return
     outcome = await send_airbnb_export(session, listing_id)
-    if outcome is ExportOutcome.TRIGGERED:
-        axi.emit({"export": _triggered(Channel.AIRBNB)})
-        return
+    if outcome is not ExportOutcome.TRIGGERED:
+        _fail_export(outcome, listing_id=listing_id, after_write=True)
+    axi.emit({"export": _triggered(Channel.AIRBNB)})
+
+
+def _fail_export(
+    outcome: ExportOutcome,
+    *,
+    listing_id: int,
+    channel: Channel = Channel.AIRBNB,
+    after_write: bool = False,
+) -> NoReturn:
+    """Stop with the error, exit code and hint for a non-triggered export."""
     if outcome is ExportOutcome.UNVERIFIED:
-        axi.fail(
+        message = (
             "The write applied and was verified. Then the export to "
-            f"{Channel.AIRBNB.value} was sent, not verified: it got no usable answer, and "
-            "whether the change reached the channel is not known.",
-            code=SENT_UNVERIFIED_CODE,
-            exit_code=EXPORT_EXIT_CODE,
-            hints=[f"{EXPORT_CHECK}; re-running the write repairs nothing"],
+            f"{channel.value} was sent, not verified: it got no usable answer, and "
+            "whether the change reached the channel is not known."
+            if after_write
+            else f"Sent, not verified: the export to {channel.value} got no usable answer. "
+            "Whether it reached the channel is not known."
         )
+        hint = (
+            f"{EXPORT_CHECK}; re-running the write repairs nothing" if after_write else EXPORT_CHECK
+        )
+        axi.fail(
+            message,
+            code=SENT_UNVERIFIED_CODE,
+            exit_code=EXPORT_EXIT_CODE if after_write else HOSTAWAY_EXIT_CODE,
+            hints=[hint],
+        )
+    message = (
+        f"The write applied and was verified, then the export to {channel.value} "
+        "failed: the listing is saved on Hostaway and stale on the channel."
+        if after_write
+        else f"Export to {channel.value} failed - nothing reached the channel."
+    )
+    hint = (
+        f"Run `hsctl export {listing_id} --apply` to retry the export alone; "
+        "re-running the write repairs nothing"
+        if after_write
+        else "Re-run the same command; if it fails again, run `hsctl doctor`"
+    )
     axi.fail(
-        f"The write applied and was verified, then the export to {Channel.AIRBNB.value} "
-        "failed: the listing is saved on Hostaway and stale on the channel.",
+        message,
         code=EXPORT_FAILED_CODE,
-        exit_code=EXPORT_EXIT_CODE,
-        hints=[
-            f"Run `hsctl export {listing_id} --apply` to retry the export alone; "
-            "re-running the write repairs nothing"
-        ],
+        exit_code=EXPORT_EXIT_CODE if after_write else HOSTAWAY_EXIT_CODE,
+        hints=[hint],
     )
 
 

@@ -27,7 +27,7 @@ from hostaway_cli._ids import read_id
 from hostaway_cli._images import _ListingImagesMixin
 from hostaway_cli._reviews import _ReviewsMixin
 from hostaway_cli._token import TokenStore
-from hostaway_cli._transport import UNSETTLED, HostawayTransport
+from hostaway_cli._transport import HostawayTransport
 from hostaway_cli.errors import (
     HostawayCreateError,
     HostawayError,
@@ -352,15 +352,20 @@ class HostawaySession(
         Airbnb side stay as they are, silently.
         """
         endpoint = f"{LISTINGS}/{listing_id}/export/airbnb"
-        response = await self._transport.send("POST", endpoint, json={})
+        response, unsettled = await self._transport.send_with_settlement("POST", endpoint, json={})
         # An accepted export commonly answers with no body at all, which is a
         # success and must not be read as one.
         if not response.content:
             return {}
         answer = self._transport.parse(response, endpoint)
-        if answer.get("status") == "fail" and response.extensions[UNSETTLED]:
-            error = HostawayError("Export retry refused after an earlier attempt may have queued")
-            error.unsettled = True
+        if answer.get("status") == "fail":
+            message = (
+                "Export retry refused after an earlier attempt may have queued"
+                if unsettled
+                else f"Hostaway refused the Airbnb export for listing {listing_id}"
+            )
+            error = HostawayError(message)
+            error.unsettled = unsettled
             raise error
         return answer
 
