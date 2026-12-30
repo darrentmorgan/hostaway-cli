@@ -28,6 +28,7 @@ from hostaway_mocks import (
     plain,
     readback,
     sent_body,
+    token_response,
     toon,
     villa,
 )
@@ -371,3 +372,46 @@ def test_a_write_whose_export_may_have_gone_says_both(
     assert toon(result.stdout)["code"] == "sent_unverified"
     assert "The write applied and was verified" in toon(result.stdout)["error"]
     assert "stale on the channel" not in result.stdout
+
+
+def test_a_token_answer_that_cannot_be_read_leaves_the_export_failed_not_unverified(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """The export never left when the token fetch answered with junk JSON."""
+    mock_endpoint(respx_mock, "POST", "/accessTokens", steps=[httpx.Response(200, json={})])
+    export = mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(204)])
+
+    result = runner.invoke(app, ["export", "1001", "--apply"], env=cli_env())
+
+    assert result.exit_code == 1, result.output
+    assert toon(result.stdout)["code"] == "export_failed"
+    assert not export.called
+
+
+def test_a_write_whose_export_token_refresh_cannot_be_read_is_export_failed(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """A 401 on export followed by a junk token refresh means nothing was re-sent."""
+    renamed = villa(1001, name="Villa Saka Retreat")
+    mock_endpoint(
+        respx_mock,
+        "POST",
+        "/accessTokens",
+        steps=[
+            token_response("a" * 32),
+            httpx.Response(200, json={}),
+        ],
+    )
+    mock_endpoint(
+        respx_mock, "GET", "/listings/1001", steps=[ok(villa(1001, name="Villa Saka")), ok(renamed)]
+    )
+    mock_endpoint(respx_mock, "PUT", "/listings/1001", steps=[ok(renamed)])
+    mock_endpoint(respx_mock, "POST", EXPORT, steps=[httpx.Response(401)])
+
+    result = runner.invoke(
+        app, ["set", "1001", "--name", "Villa Saka Retreat", "--apply", "--export"], env=cli_env()
+    )
+
+    assert result.exit_code == 4, result.output
+    assert toon(result.stdout)["outcome"] == "applied"
+    assert toon(result.stdout)["code"] == "export_failed"
