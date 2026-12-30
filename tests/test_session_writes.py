@@ -366,6 +366,55 @@ async def test_a_listing_without_an_amenity_array_cannot_be_merged(
     assert not route.called
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"id": 9001}],
+        [{"id": 9001, "amenityId": None}],
+        [{"id": 9001, "amenityId": "02"}],
+        [{"amenityId": 1}, {"id": 9002}],
+        "none",
+        None,
+        {},
+        [None],
+    ],
+    ids=str,
+)
+async def test_a_listing_with_an_unreadable_amenity_set_cannot_be_merged(
+    respx_mock: respx.MockRouter,
+    rows: object,
+) -> None:
+    """An attachment ID or unreadable row is never guessed as an amenity ID."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(respx_mock, "GET", LISTING, steps=[ok(villa(listingAmenities=rows))])
+    route = mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok(villa())])
+
+    with pytest.raises(HostawayReadbackError) as caught:
+        await session().merge_listing_amenities(VILLA_ID, [7])
+
+    assert caught.value.code == "amenity_readback_invalid"
+    assert not route.called
+
+
+async def test_an_attachment_only_row_in_amenity_readback_is_refused(
+    respx_mock: respx.MockRouter,
+) -> None:
+    """A read-back row carrying only an attachment ID is not a stored amenity."""
+    mock_access_tokens(respx_mock)
+    mock_endpoint(
+        respx_mock,
+        "GET",
+        LISTING,
+        steps=[ok(villa(amenity_ids=(1,))), ok(villa(listingAmenities=[{"id": 9001}]))],
+    )
+    mock_endpoint(respx_mock, "PUT", LISTING, steps=[ok(villa())])
+
+    with pytest.raises(HostawayReadbackError) as caught:
+        await session().merge_listing_amenities(VILLA_ID, [7])
+
+    assert caught.value.code == "amenity_readback_invalid"
+
+
 @pytest.mark.parametrize("amenity_ids", [[0], [-1], [True], ["07"], [7.0]], ids=str)
 async def test_merging_refuses_an_id_that_is_not_a_positive_integer(
     respx_mock: respx.MockRouter, amenity_ids: list[object]
