@@ -21,6 +21,10 @@ REDACTED = "***"
 
 UNSET = "(unset)"
 
+# The four caption fields Hostaway exposes on a photo. One caption fills all of them:
+# the channels have no reason to carry different words for the same picture.
+CAPTION_FIELDS = ("caption", "airbnbCaption", "vrboCaption", "bookingEngineCaption")
+
 # A deletion has no wire key of its own — the change is a row's absence — so it is
 # named here and then reads like any other protected field in a diff or a refusal.
 DELETES_LISTING = "delete:listing"
@@ -215,3 +219,156 @@ def _without_row_ids(rows: Sequence[Any]) -> list[Any]:
         {key: value for key, value in row.items() if key != "id"} if isinstance(row, dict) else row
         for row in rows
     ]
+
+
+def listing_observations(
+    changes: Sequence[Change], listing: Mapping[str, Any]
+) -> list[Observation]:
+    """A missing field is not the same evidence as one returned with a null value."""
+    return [
+        (change, _as_read(change.after, listing.get(change.field, UNREAD))) for change in changes
+    ]
+
+
+def _as_read(sent: Any, observed: Any) -> Any:
+    """A field as a read-back shows it, or ``UNREAD`` when what is there shows nothing.
+
+    A name cannot be a list and an amenity set cannot be a word, so an answer of the wrong
+    shape is no evidence. Nor are rows that lack the keys sent, in any order or number,
+    unless one of them shows a value that no row sent has.
+    """
+    if isinstance(sent, list) != isinstance(observed, list) or (
+        isinstance(observed, Mapping) and not isinstance(sent, Mapping)
+    ):
+        return UNREAD
+    if isinstance(sent, list) and isinstance(observed, list):
+        if len(sent) == len(observed) and _same_rows(sent, observed):
+            return sent
+        if _rows_show_too_little(sent, observed):
+            return UNREAD
+    return as_sent(sent, observed)
+
+
+def _rows_show_too_little(sent: Sequence[Any], observed: Sequence[Any]) -> bool:
+    """Do these rows agree with the ones sent as far as they go, and not go far enough?"""
+    if not all(isinstance(row, Mapping) for row in sent):
+        return False
+    lacking = False
+    for row in (row if isinstance(row, Mapping) else {} for row in observed):
+        alike = [
+            sent_row
+            for sent_row in sent
+            if all(
+                same_value(row[key], value, field=key)
+                for key, value in sent_row.items()
+                if key in row
+            )
+        ]
+        if not alike:
+            return False
+        lacking = lacking or any(not row.keys() >= sent_row.keys() for sent_row in alike)
+    return lacking
+
+
+def _same_rows(sent: Sequence[Any], observed: Sequence[Any]) -> bool:
+    """Do two arrays of one length hold the same rows, whatever order they are in?
+
+    An amenity set has no order, and Hostaway need not hand one back in the order sent.
+    A row that lacks a key that was sent is not the same row, even when the value was null.
+    """
+    left = list(observed)
+    for sent_row in sent:
+        for index, row in enumerate(left):
+            if (
+                isinstance(row, Mapping)
+                and isinstance(sent_row, Mapping)
+                and not row.keys() >= sent_row.keys()
+            ):
+                continue
+            if same_value(as_sent([sent_row], [row]), [sent_row]):
+                del left[index]
+                break
+        else:
+            return False
+    return True
+
+
+def as_sent(sent: Any, observed: Any) -> Any:
+    """A read-back row projected onto the keys the write actually sent.
+
+    Hostaway gives every row of a sub-resource array an ID of its own and a
+    back-reference to the listing, neither of which a create sends, so comparing
+    whole rows would report a field dropped on a write that landed perfectly.
+    """
+    if not isinstance(sent, list) or not isinstance(observed, list) or len(sent) != len(observed):
+        return observed
+    return [
+        {key: row.get(key) for key in sent_row}
+        if isinstance(sent_row, Mapping) and isinstance(row, Mapping)
+        else row
+        for sent_row, row in zip(sent, observed, strict=True)
+    ]
+
+
+def calendar_observations(
+    changes: Sequence[Change], days: Sequence[Mapping[str, Any]], asked: Sequence[str]
+) -> tuple[list[Observation], int]:
+    """Observe every date requested and count the distinct ones Hostaway showed.
+
+    A repeated date cannot stand in for a missing night, but any row for it can
+    show that the change was dropped.
+    """
+    shown = {day: [row for row in days if row.get("date") == day] for day in asked}
+    observations = [
+        (change, _day_value(row, change))
+        for change in changes
+        for rows in shown.values()
+        for row in rows or [{}]
+    ]
+    return observations, sum(bool(rows) for rows in shown.values())
+
+
+def _day_value(day: Mapping[str, Any], change: Change) -> Any:
+    """What one calendar day shows for a field, or ``UNREAD`` when it shows nothing usable.
+
+    A day carries its flags and stays as numbers and its note as text, null when there is
+    no note. Anything else is a day ``hsctl calendar`` would call unreadable.
+    """
+    value = day.get(change.field, UNREAD)
+    readable = str | None if isinstance(change.after, str) else int | float
+    return value if isinstance(value, readable) else UNREAD
+
+
+def caption_observations(
+    planned: Sequence[tuple[Change, int]], photos: Mapping[int, Mapping[str, Any]]
+) -> list[Observation]:
+    """An absent photo proves a deletion only if every photo kept is still shown."""
+    kept = {image_id for change, image_id in planned if change.field != DELETES_IMAGE}
+    absent = None if photos.keys() >= kept else UNREAD
+    return [
+        (
+            change,
+            absent
+            if image_id not in photos and image_id not in kept
+            else _captions_read(photos.get(image_id, {}), change.after),
+        )
+        for change, image_id in planned
+    ]
+
+
+def captions_of(image: Mapping[str, Any]) -> dict[str, Any]:
+    """The four captions one photo carries, which is what a caption write controls."""
+    return {field: image.get(field) for field in CAPTION_FIELDS}
+
+
+def _captions_read(image: Mapping[str, Any], sent: Mapping[str, Any] | None) -> Any:
+    """The captions a photo shows after a write, or ``UNREAD`` when it does not show them.
+
+    With nothing sent the photo was to be deleted, and any photo still there says it was not.
+    """
+    if sent is None:
+        return captions_of(image)
+    # A caption is text, or null when there is none. Anything else shows nothing.
+    shown = {key: image[key] for key in sent if key in image and isinstance(image[key], str | None)}
+    differs = any(value != sent[key] for key, value in shown.items())
+    return captions_of(image) if differs or len(shown) == len(sent) else UNREAD
